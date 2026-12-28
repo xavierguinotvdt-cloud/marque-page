@@ -1,0 +1,604 @@
+// Le Marque-page — appli de la bibliothèque familiale.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp, Timestamp, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { FIREBASE_CONFIG, ADMIN_EMAIL, APP_URL, PLAN, RAPPEL_JOURS } from "./config.js";
+
+const fb = initializeApp(FIREBASE_CONFIG);
+const auth = getAuth(fb);
+const db = getFirestore(fb);
+
+// ---------- état ----------
+const S = {
+  user: null, profil: null, livres: new Map(), membres: [], lectures: {}, envies: [],
+  demandes: [], filtre: "Tous", q: "", porte: "B", etagere: 3, ongletMoi: "en_cours", vueMembre: null,
+  scanMode: "verifier", scanRes: null, rangerQ: "", unsub: []
+};
+const estFamille = () => S.profil && (S.profil.role === "admin" || S.profil.role === "famille");
+const estAdmin = () => S.profil && S.profil.role === "admin";
+const $app = document.getElementById("app");
+const $nav = document.getElementById("nav");
+
+// ---------- outils ----------
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+const nomAuteur = (a) => { const s = String(a || ""); const i = s.indexOf(","); return i > 0 ? (s.slice(i + 1).trim() + " " + s.slice(0, i).trim()) : s; };
+const nomCourt = (a) => { const s = String(a || ""); const i = s.indexOf(","); return i > 0 ? s.slice(0, i).trim() : s; };
+const dateFr = (t) => { if (!t) return ""; const d = t.toDate ? t.toDate() : typeof t.seconds === "number" ? new Date(t.seconds * 1000) : new Date(t); if (isNaN(d)) return ""; return d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }); };
+const encre = (hex) => { if (!hex || hex.length < 7) return "#2b2420"; const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? "#2b2420" : "#f5efe2"; };
+const fond = (l) => l.color || "#efe7d6";
+const place = (l) => l.place ? `${l.place.porte}-${l.place.etagere}` : "À ranger";
+const placeLongue = (l) => l.place ? `${PLAN.piece} · Porte ${l.place.porte} · Étagère ${l.place.etagere}` : "Pas encore rangé";
+function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3200); }
+function code(n = 20) { const a = "abcdefghjkmnpqrstuvwxyz23456789"; let s = ""; const r = crypto.getRandomValues(new Uint32Array(n)); for (const x of r) s += a[x % a.length]; return s; }
+function emailValide(e) { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e); }
+const ico = {
+  cat: '<path d="M4 4h4v16H4zM10 4h4v16h-4zM16 5l3.5-1 3 15.5-3.5 1z"/>',
+  plan: '<rect x="3" y="3" width="18" height="18"/><path d="M9 3v18M15 3v18"/>',
+  scan: '<path d="M4 7V4h3M17 4h3v3M20 17v3h-3M7 20H4v-3M8 8v8M11 8v8M14 8v8M17 8v8"/>',
+  pret: '<path d="M7 7h11l-3-3M17 17H6l3 3"/>',
+  moi: '<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>',
+  retour: '<path d="M15 5l-7 7 7 7"/>',
+  loupe: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>'
+};
+const svg = (p, s = 22, c = "currentColor") => `<svg aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+
+// ---------- navigation ----------
+function route() { const h = location.hash.replace(/^#\/?/, ""); const [chemin, qs] = h.split("?"); const parts = chemin.split("/").filter(Boolean); return { v: parts[0] || "catalogue", id: parts[1], p: new URLSearchParams(qs || "") }; }
+function aller(h) { if (location.hash === h) rendre(); else location.hash = h; }
+window.addEventListener("hashchange", rendre);
+
+function nav(actif) {
+  if (!S.profil) { $nav.hidden = true; return; }
+  const items = estFamille()
+    ? [["catalogue", "Catalogue", ico.cat], ["plan", "Plan", ico.plan], ["scan", "Scanner", ico.scan], ["prets", "Prêts", ico.pret], ["moi", "Moi", ico.moi]]
+    : [["catalogue", "Catalogue", ico.cat], ["plan", "Plan", ico.plan], ["prets", "Mes emprunts", ico.pret], ["moi", "Moi", ico.moi]];
+  $nav.style.gridTemplateColumns = `repeat(${items.length}, minmax(0,1fr))`;
+  $nav.innerHTML = items.map(([v, l, i]) => `<a href="#/${v}" class="${v === actif ? "on" : ""}" ${v === actif ? 'aria-current="page"' : ""}>${svg(i)}${l}</a>`).join("");
+  $nav.hidden = false;
+}
+
+// ---------- authentification ----------
+onAuthStateChanged(auth, async (u) => {
+  S.unsub.forEach((f) => f()); S.unsub = []; S.user = u; S.profil = null; S.livres.clear();
+  if (!u) { rendre(); return; }
+  try {
+    let snap = await getDoc(doc(db, "users", u.uid));
+    if (!snap.exists() && u.email && u.email.toLowerCase() === ADMIN_EMAIL) {
+      await setDoc(doc(db, "users", u.uid), { nom: "Xavier", email: u.email.toLowerCase(), role: "admin", creeLe: serverTimestamp() });
+      snap = await getDoc(doc(db, "users", u.uid));
+    }
+    if (!snap.exists()) {
+      const attente = sessionStorageGet("inscription");
+      if (attente) { await finirInscription(u, attente); snap = await getDoc(doc(db, "users", u.uid)); }
+    }
+    if (!snap.exists()) { S.profil = null; $nav.hidden = true; $app.innerHTML = `<div class="contenu" style="padding-top:40px"><h1>Le Marque-page</h1><div class="erreur">Ce compte n'a pas été invité. Demandez une invitation à la famille.</div><button class="btn" id="dec">Se déconnecter</button></div>`; document.getElementById("dec").onclick = () => signOut(auth); return; }
+    S.profil = { uid: u.uid, ...snap.data() };
+    ecouter();
+  } catch (e) { console.error(e); $app.innerHTML = `<div class="contenu" style="padding-top:40px"><div class="erreur">Connexion impossible à la base : ${esc(e.message)}</div></div>`; }
+});
+function sessionStorageGet(k) { try { return JSON.parse(sessionStorage.getItem(k) || "null"); } catch { return null; } }
+function sessionStorageSet(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* rien */ } }
+
+function ecouter() {
+  S.unsub.push(onSnapshot(collection(db, "books"), (qs) => { S.livres.clear(); qs.forEach((d) => S.livres.set(d.id, { id: d.id, ...d.data() })); rendre(); }, erreurLecture));
+  S.unsub.push(onSnapshot(collection(db, "users"), (qs) => { S.membres = qs.docs.map((d) => ({ uid: d.id, ...d.data() })); rendre(); }, erreurLecture));
+  const qd = estFamille() ? query(collection(db, "requests"), where("statut", "==", "en_attente")) : query(collection(db, "requests"), where("uid", "==", S.profil.uid));
+  S.unsub.push(onSnapshot(qd, (qs) => { S.demandes = qs.docs.map((d) => ({ id: d.id, ...d.data() })); rendre(); }, erreurLecture));
+  if (estFamille()) chargerLectures(S.profil.uid);
+}
+function erreurLecture(e) { console.error(e); toast("Lecture refusée : " + e.code); }
+async function chargerLectures(uid) {
+  const [l, e] = await Promise.all([getDocs(collection(db, "users", uid, "reading")), getDocs(collection(db, "users", uid, "wishes"))]);
+  S.lectures[uid] = {}; l.forEach((d) => (S.lectures[uid][d.id] = d.data().statut));
+  if (uid === S.profil.uid) S.envies = e.docs.map((d) => ({ id: d.id, ...d.data() }));
+  else S["envies_" + uid] = e.docs.map((d) => ({ id: d.id, ...d.data() }));
+  rendre();
+}
+
+// ---------- rendu ----------
+function rendre() {
+  const r = route();
+  if (!S.user) { $nav.hidden = true; return r.v === "inscription" ? vueInscription(r.p.get("code")) : vueConnexion(); }
+  if (!S.profil) return;
+  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, inscription: vueCatalogue };
+  const f = vues[r.v] || vueCatalogue;
+  if (!estFamille() && ["scan", "ranger", "admin", "impression"].includes(r.v)) return vueCatalogue(r);
+  f(r);
+}
+
+// ---------- connexion ----------
+function vueConnexion() {
+  $app.innerHTML = `<div class="entete" style="padding-top:48px"><div class="surtitre">Bibliothèque familiale</div><h1>Le Marque-page</h1></div>
+  <form class="contenu" id="f">
+    <label class="champ">Adresse e-mail<input class="saisie" type="email" name="email" autocomplete="email" required></label>
+    <label class="champ">Mot de passe<input class="saisie" type="password" name="mdp" autocomplete="current-password" required minlength="6"></label>
+    <div id="err"></div>
+    <button class="btn plein" type="submit">Se connecter</button>
+    <button class="btn lien" type="button" id="oubli">Mot de passe oublié</button>
+    <div class="carte"><div class="petit doux">Première utilisation par l'administrateur : saisissez votre e-mail et choisissez un mot de passe (6 caractères minimum, différent de celui de Gmail).</div><button class="btn" type="button" id="creer">Créer le compte administrateur</button></div>
+  </form>`;
+  const f = document.getElementById("f"), err = document.getElementById("err");
+  const montrer = (m) => (err.innerHTML = `<div class="erreur">${esc(m)}</div>`);
+  f.onsubmit = async (e) => { e.preventDefault(); try { await signInWithEmailAndPassword(auth, f.email.value.trim(), f.mdp.value); } catch (x) { montrer(msgAuth(x)); } };
+  document.getElementById("oubli").onclick = async () => { if (!emailValide(f.email.value.trim())) return montrer("Saisissez d'abord votre adresse e-mail."); try { await sendPasswordResetEmail(auth, f.email.value.trim()); toast("E-mail de réinitialisation envoyé."); } catch (x) { montrer(msgAuth(x)); } };
+  document.getElementById("creer").onclick = async () => {
+    const em = f.email.value.trim().toLowerCase();
+    if (em !== ADMIN_EMAIL) return montrer("Ce bouton est réservé à l'administrateur. Les autres membres passent par le lien d'invitation reçu par e-mail.");
+    if (f.mdp.value.length < 6) return montrer("Choisissez un mot de passe d'au moins 6 caractères.");
+    try { await createUserWithEmailAndPassword(auth, em, f.mdp.value); } catch (x) { montrer(msgAuth(x)); }
+  };
+}
+function msgAuth(x) {
+  const c = x && x.code || "";
+  if (c.includes("invalid-credential") || c.includes("wrong-password") || c.includes("user-not-found")) return "E-mail ou mot de passe incorrect.";
+  if (c.includes("email-already-in-use")) return "Un compte existe déjà avec cette adresse : connectez-vous.";
+  if (c.includes("weak-password")) return "Mot de passe trop court (6 caractères minimum).";
+  if (c.includes("too-many-requests")) return "Trop d'essais. Réessayez dans quelques minutes.";
+  if (c.includes("unauthorized-domain")) return "Ce site n'est pas autorisé dans Firebase (Authentication > Paramètres > Domaines autorisés).";
+  return "Erreur : " + (x && x.message || c);
+}
+
+// ---------- inscription sur invitation ----------
+async function vueInscription(c) {
+  $nav.hidden = true;
+  if (!c) { $app.innerHTML = `<div class="contenu" style="padding-top:40px"><div class="erreur">Lien d'invitation incomplet.</div><a class="btn" href="#/">Se connecter</a></div>`; return; }
+  $app.innerHTML = `<div class="chargement">Vérification de l'invitation…</div>`;
+  let inv;
+  try { const s = await getDoc(doc(db, "invites", c)); inv = s.exists() ? s.data() : null; } catch (e) { inv = null; }
+  if (!inv || inv.utilisee) { $app.innerHTML = `<div class="contenu" style="padding-top:40px"><h1>Le Marque-page</h1><div class="erreur">Cette invitation n'est plus valable. Demandez-en une nouvelle.</div><a class="btn" href="#/">Se connecter</a></div>`; return; }
+  $app.innerHTML = `<div class="entete" style="padding-top:48px"><div class="surtitre">Invitation</div><h1>Bienvenue ${esc(inv.nom)} !</h1><p class="doux" style="margin:0">Vous êtes invité${inv.role === "famille" ? " comme membre de la famille" : " à consulter notre bibliothèque et à emprunter des livres"}.</p></div>
+  <form class="contenu" id="f">
+    <label class="champ">Adresse e-mail<input class="saisie" type="email" value="${esc(inv.email)}" readonly></label>
+    <label class="champ">Votre prénom<input class="saisie" name="nom" value="${esc(inv.nom)}" required></label>
+    <label class="champ">Choisissez un mot de passe<input class="saisie" type="password" name="mdp" autocomplete="new-password" minlength="6" required></label>
+    <div id="err"></div>
+    <button class="btn plein" type="submit">Créer mon compte</button>
+  </form>`;
+  const f = document.getElementById("f");
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    sessionStorageSet("inscription", { code: c, nom: f.nom.value.trim() || inv.nom, role: inv.role });
+    try { await createUserWithEmailAndPassword(auth, inv.email, f.mdp.value); }
+    catch (x) { sessionStorageSet("inscription", null); document.getElementById("err").innerHTML = `<div class="erreur">${esc(msgAuth(x))}</div>`; }
+  };
+}
+async function finirInscription(u, a) {
+  await setDoc(doc(db, "users", u.uid), { nom: a.nom, email: u.email.toLowerCase(), role: a.role, inviteCode: a.code, creeLe: serverTimestamp() });
+  await updateDoc(doc(db, "invites", a.code), { utilisee: true, utiliseePar: u.uid });
+  sessionStorageSet("inscription", null);
+  history.replaceState(null, "", location.pathname + "#/catalogue");
+}
+
+// ---------- catalogue ----------
+const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
+function couverture(l, taille = "") {
+  const img = l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
+  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomCourt(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
+}
+function vueCatalogue() {
+  nav("catalogue");
+  const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer"] : ["Tous", "Disponibles"];
+  if (!filtres.includes(S.filtre)) S.filtre = "Tous";
+  const q = norm(S.q);
+  const tous = [...S.livres.values()];
+  const liste = tous.filter((l) => {
+    if (q && !norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q)) return false;
+    if (S.filtre === "Disponibles") return !l.pret;
+    if (S.filtre === "Prêtés") return !!l.pret;
+    if (S.filtre === "À ranger") return !l.place;
+    if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
+    return true;
+  }).sort(triLivres);
+  const vol = tous.reduce((s, l) => s + (Number(l.copies) || 1), 0);
+  $app.innerHTML = `<header class="entete">
+    <div class="ligne ecart"><div><div class="surtitre">Bonjour ${esc(S.profil.nom)}</div><h1>Le Marque-page</h1></div><a href="#/moi" class="avatar" aria-label="Mon profil">${esc((S.profil.nom || "?")[0].toUpperCase())}</a></div>
+    <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="q" type="search" placeholder="Titre, auteur, couleur…" aria-label="Rechercher un livre" value="${esc(S.q)}"></label>
+    <div class="puces">${filtres.map((f) => `<button class="puce ${f === S.filtre ? "on" : ""}" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
+  </header>
+  <div class="contenu" style="padding-top:0">
+    <div class="ligne ecart petit"><div class="doux"><strong style="color:#2b2420">${liste.length}</strong> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><a href="#/plan" style="font-weight:600">Voir le plan →</a></div>
+    ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
+      : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Le catalogue est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Le catalogue est vide pour l'instant."}</div>`}
+  </div>`;
+  const qi = document.getElementById("q");
+  qi.oninput = () => { S.q = qi.value; const pos = qi.selectionStart; vueCatalogue(); const n = document.getElementById("q"); n.focus(); n.setSelectionRange(pos, pos); };
+  $app.querySelectorAll("[data-f]").forEach((b) => (b.onclick = () => { S.filtre = b.dataset.f; vueCatalogue(); }));
+}
+
+// ---------- fiche livre ----------
+async function vueLivre(r) {
+  nav("catalogue");
+  const l = S.livres.get(r.id);
+  if (!l) { $app.innerHTML = `<div class="contenu" style="padding-top:20px"><a class="btn" href="#/catalogue">← Catalogue</a><div class="carte doux">Livre introuvable.</div></div>`; return; }
+  const fam = estFamille();
+  const maDemande = S.demandes.find((d) => d.livreId === l.id && d.uid === S.profil.uid && d.statut === "en_attente");
+  const statut = (S.lectures[S.profil.uid] || {})[l.id];
+  const alerte = [l.confirmTitle && "titre à confirmer", l.confirmYear && "date à confirmer", l.toIdentify && "livre à identifier"].filter(Boolean);
+  $app.innerHTML = `<div class="contenu" style="padding-top:16px">
+    <div class="ligne ecart"><a href="#/catalogue" class="avatar" style="background:#fffaf0;border:1px solid #d8ccb4" aria-label="Retour au catalogue">${svg(ico.retour, 20, "#24402f")}</a>${l.pret ? `<span class="badge pret">Prêté${fam ? " à " + esc(l.pret.nom) : ""}</span>` : `<span class="badge">Disponible</span>`}</div>
+    <div class="ligne" style="align-items:flex-end;gap:16px"><div style="width:118px;flex:none">${couverture(l)}</div>
+      <div style="display:flex;flex-direction:column;gap:6px;min-width:0"><h1 style="font-size:22px;line-height:1.2">${esc(l.title)}</h1><div style="font-weight:600">${esc(nomAuteur(l.author))}</div>
+      <div class="petit doux">${l.year ? "Parution : " + esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}${l.isbn ? ` · ISBN ${esc(l.isbn)}` : ""}</div>
+      ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div></div>
+    ${l.notes ? `<div class="petit doux">${esc(l.notes)}</div>` : ""}
+    <section class="carte" style="flex-direction:row;align-items:center"><div style="flex:1"><div class="mini surtitre">Où le trouver</div><div style="font-weight:700;margin-top:2px">${esc(placeLongue(l))}</div></div>${fam ? `<a href="#/ranger?livre=${l.id}" style="font-weight:600">${l.place ? "Déplacer" : "Ranger"} →</a>` : `<a href="#/plan" style="font-weight:600">Plan →</a>`}</section>
+    <div id="actions" style="display:flex;flex-direction:column;gap:10px"></div>
+    ${fam ? `<div class="grille3" role="group" aria-label="Ma lecture">${[["lu", "Lu"], ["en_cours", "En cours"], ["a_lire", "À lire"]].map(([k, t]) => `<button class="btn ${statut === k ? "plein" : ""}" data-lect="${k}">${t}</button>`).join("")}</div>` : ""}
+    <section style="display:flex;flex-direction:column;gap:10px"><h2>Avis de la famille</h2><div id="avis" class="doux petit">Chargement…</div><div id="monAvis"></div></section>
+    ${fam ? `<details class="carte"><summary style="font-weight:700;cursor:pointer;min-height:30px">Modifier la fiche</summary>
+      <form id="edit" style="display:flex;flex-direction:column;gap:10px">
+        <label class="champ">Titre<input class="saisie" name="title" value="${esc(l.title)}" required></label>
+        <label class="champ">Auteur (Nom, Prénom)<input class="saisie" name="author" value="${esc(l.author)}"></label>
+        <div class="grille2"><label class="champ">Année<input class="saisie" name="year" value="${esc(l.year ?? "")}"></label><label class="champ">Exemplaires<input class="saisie" name="copies" type="number" min="1" value="${esc(l.copies || 1)}"></label></div>
+        <label class="champ">ISBN<input class="saisie" name="isbn" value="${esc(l.isbn ?? "")}"></label>
+        <label class="champ">Observations<textarea class="saisie" name="notes">${esc(l.notes ?? "")}</textarea></label>
+        <label class="ligne petit"><input type="checkbox" name="confirm" ${alerte.length ? "" : "checked"} style="width:20px;height:20px"> Informations vérifiées</label>
+        <button class="btn plein" type="submit">Enregistrer</button>
+        ${estAdmin() ? `<button class="btn danger" type="button" id="suppr">Supprimer ce livre</button>` : ""}
+      </form></details>` : ""}
+  </div>`;
+  // actions de prêt
+  const act = document.getElementById("actions");
+  if (fam) {
+    if (l.pret) {
+      act.innerHTML = `<div class="carte"><div><b>Prêté à ${esc(l.pret.nom)}</b></div><div class="mini doux">Depuis le ${esc(dateFr(l.pret.depuis))} · rappel prévu le ${esc(dateFr(l.pret.echeance))}${l.pret.rappele ? " (envoyé)" : ""}</div><button class="btn" id="rendu">Marquer comme rendu</button></div>`;
+      document.getElementById("rendu").onclick = () => rendre_livre(l);
+    } else {
+      act.innerHTML = `<button class="btn plein" id="preter">Prêter ce livre</button><div id="formPret"></div>`;
+      document.getElementById("preter").onclick = () => formulairePret(l);
+    }
+  } else if (!l.pret) {
+    act.innerHTML = maDemande ? `<div class="carte doux">Votre demande est en attente de réponse.</div>` : `<button class="btn plein" id="demander">Demander à emprunter</button>`;
+    const b = document.getElementById("demander"); if (b) b.onclick = () => demanderEmprunt(l);
+  } else act.innerHTML = `<div class="carte doux">Ce livre est actuellement prêté.</div>`;
+  $app.querySelectorAll("[data-lect]").forEach((b) => (b.onclick = async () => {
+    const k = b.dataset.lect, ref = doc(db, "users", S.profil.uid, "reading", l.id);
+    if (statut === k) await deleteDoc(ref); else await setDoc(ref, { statut: k, titre: l.title, majLe: serverTimestamp() });
+    await chargerLectures(S.profil.uid);
+  }));
+  const ed = document.getElementById("edit");
+  if (ed) ed.onsubmit = async (e) => {
+    e.preventDefault();
+    const ok = ed.confirm.checked;
+    await updateDoc(doc(db, "books", l.id), { title: ed.title.value.trim(), author: ed.author.value.trim(), year: ed.year.value.trim() || null, copies: Number(ed.copies.value) || 1, isbn: ed.isbn.value.replace(/[^0-9Xx]/g, "") || null, notes: ed.notes.value.trim() || null, ...(ok ? { confirmTitle: false, confirmYear: false, toIdentify: false } : {}) });
+    toast("Fiche enregistrée.");
+  };
+  const sp = document.getElementById("suppr");
+  if (sp) sp.onclick = async () => { if (confirm(`Supprimer définitivement « ${l.title} » du catalogue ?`)) { await deleteDoc(doc(db, "books", l.id)); aller("#/catalogue"); } };
+  chargerAvis(l);
+}
+async function chargerAvis(l) {
+  const fam = estFamille();
+  const qs = await getDocs(fam ? collection(db, "books", l.id, "reviews") : query(collection(db, "books", l.id, "reviews"), where("prive", "==", false)));
+  const avis = qs.docs.map((d) => ({ uid: d.id, ...d.data() }));
+  const zone = document.getElementById("avis"); if (!zone) return;
+  zone.innerHTML = avis.length ? avis.map((a) => `<div class="carte" style="color:#2b2420"><div class="ligne ecart"><strong>${esc(a.nom)}</strong><span class="etoiles" aria-label="${a.etoiles} étoiles sur 5">${"★".repeat(a.etoiles || 0)}${"☆".repeat(5 - (a.etoiles || 0))}</span></div>${a.texte ? `<div style="font-size:15px">${esc(a.texte)}</div>` : ""}${a.prive ? '<div class="mini doux">Avis privé · famille</div>' : ""}</div>`).join("") : "Pas encore d'avis.";
+  if (!fam) return;
+  const mien = avis.find((a) => a.uid === S.profil.uid) || { etoiles: 0, texte: "", prive: false };
+  let et = mien.etoiles || 0;
+  const z = document.getElementById("monAvis");
+  const dessin = () => {
+    z.innerHTML = `<form class="carte" id="fa"><b>${avis.find((a) => a.uid === S.profil.uid) ? "Modifier mon avis" : "Donner mon avis"}</b>
+      <div class="etoiles" role="group" aria-label="Note">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-et="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}">${n <= et ? "★" : "☆"}</button>`).join("")}</div>
+      <textarea class="saisie" name="texte" placeholder="Votre avis en quelques mots" aria-label="Votre avis">${esc(mien.texte)}</textarea>
+      <label class="ligne petit"><input type="checkbox" name="prive" ${mien.prive ? "checked" : ""} style="width:20px;height:20px"> Mon avis reste privé (famille seulement)</label>
+      <button class="btn plein" type="submit">Enregistrer mon avis</button></form>`;
+    z.querySelectorAll("[data-et]").forEach((b) => (b.onclick = () => { et = Number(b.dataset.et); mien.texte = z.querySelector("textarea").value; mien.prive = z.querySelector("[name=prive]").checked; dessin(); }));
+    z.querySelector("#fa").onsubmit = async (e) => { e.preventDefault(); const f = e.target; await setDoc(doc(db, "books", l.id, "reviews", S.profil.uid), { nom: S.profil.nom, etoiles: et, texte: f.texte.value.trim(), prive: f.prive.checked, majLe: serverTimestamp() }); toast("Avis enregistré."); chargerAvis(l); };
+  };
+  dessin();
+}
+function formulairePret(l) {
+  const autres = S.membres.filter((m) => m.uid !== S.profil.uid).sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
+  const z = document.getElementById("formPret");
+  z.innerHTML = `<form class="carte" id="fp"><b>À qui prêtez-vous ce livre ?</b>
+    <label class="champ">Membre ou proche inscrit<select class="saisie" name="m"><option value="">— Quelqu'un d'autre —</option>${autres.map((m) => `<option value="${m.uid}">${esc(m.nom)} (${m.role === "proche" ? "proche" : "famille"})</option>`).join("")}</select></label>
+    <div class="grille2"><label class="champ">Prénom<input class="saisie" name="nom"></label><label class="champ">E-mail (pour le rappel)<input class="saisie" name="email" type="email"></label></div>
+    <div class="mini doux">Rappel automatique par e-mail au bout de ${RAPPEL_JOURS} jours.</div>
+    <button class="btn plein" type="submit">Valider le prêt</button></form>`;
+  z.querySelector("#fp").onsubmit = async (e) => {
+    e.preventDefault(); const f = e.target; const m = autres.find((x) => x.uid === f.m.value);
+    const nom = m ? m.nom : f.nom.value.trim(); const email = m ? m.email : f.email.value.trim().toLowerCase();
+    if (!nom) return toast("Indiquez à qui vous prêtez le livre.");
+    if (email && !emailValide(email)) return toast("Adresse e-mail incorrecte.");
+    await enregistrerPret(l, { uid: m ? m.uid : null, nom, email: email || null });
+    toast("Prêt enregistré.");
+  };
+}
+async function enregistrerPret(l, qui, demandeId) {
+  const echeance = Timestamp.fromDate(new Date(Date.now() + RAPPEL_JOURS * 864e5));
+  await updateDoc(doc(db, "books", l.id), { pret: { ...qui, depuis: serverTimestamp(), echeance, rappele: false, par: S.profil.nom, demandeId: demandeId || null } });
+}
+async function rendre_livre(l) { await updateDoc(doc(db, "books", l.id), { pret: deleteField() }); toast("Retour enregistré. Merci !"); }
+async function demanderEmprunt(l) {
+  await addDoc(collection(db, "requests"), { livreId: l.id, titre: l.title, uid: S.profil.uid, nom: S.profil.nom, email: S.profil.email, statut: "en_attente", creeLe: serverTimestamp() });
+  await addDoc(collection(db, "outbox"), { versRole: "famille", sujet: `Demande d'emprunt : ${l.title}`, texte: `${S.profil.nom} aimerait emprunter « ${l.title} » (${nomAuteur(l.author)}).\n\nPour répondre : ${APP_URL}#/prets`, envoye: false, creeLe: serverTimestamp() });
+  toast("Demande envoyée à la famille.");
+}
+
+// ---------- plan ----------
+function compteEtagere(p, e) { let n = 0; for (const l of S.livres.values()) if (l.place && l.place.porte === p && l.place.etagere === e) n++; return n; }
+function meuble(selPorte, selEt, cible) {
+  return `<div class="meuble">${Object.entries(PLAN.portes).map(([p, n]) => `<div class="porte ${p === selPorte ? "sel" : ""}"><div class="nom">${p}</div><div class="bois">${Array.from({ length: n }, (_, i) => i + 1).map((e) => `<button class="etagere ${p === selPorte && e === selEt ? "on" : ""}" data-p="${p}" data-e="${e}" aria-label="Porte ${p}, étagère ${e}, ${compteEtagere(p, e)} livres"><span class="n">${e}</span><span class="c">${compteEtagere(p, e)}</span></button>`).join("")}</div></div>`).join("")}</div>`;
+}
+function vuePlan() {
+  nav("plan");
+  const ici = [...S.livres.values()].filter((l) => l.place && l.place.porte === S.porte && l.place.etagere === S.etagere).sort((a, b) => a.title.localeCompare(b.title, "fr"));
+  const aRanger = [...S.livres.values()].filter((l) => !l.place).length;
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Plan du ${esc(PLAN.piece.toLowerCase())}</div><h1>La ${esc(PLAN.meuble.toLowerCase())}</h1></header>
+  <div class="contenu" style="padding-top:0"><p class="doux" style="margin:0">Touchez une étagère pour voir ses livres. Le chiffre sous chaque étagère indique le nombre de livres.</p>
+  ${meuble(S.porte, S.etagere)}
+  ${estFamille() && aRanger ? `<a class="btn pointille" href="#/ranger?p=${S.porte}&e=${S.etagere}">${aRanger} livre${aRanger > 1 ? "s" : ""} à ranger · Ranger cette étagère</a>` : ""}
+  <section class="carte"><div class="ligne ecart"><h2>Porte ${esc(S.porte)} · étagère ${S.etagere}</h2><span class="petit doux">${ici.length} livre${ici.length > 1 ? "s" : ""}</span></div>
+  ${ici.length ? ici.map((l) => `<a class="rang" href="#/livre/${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}</span></div><span class="mini doux">${l.pret ? "Prêté" : ""}</span></a>`).join("") : `<div class="doux petit">Aucun livre rangé ici pour l'instant.</div>`}
+  </section></div>`;
+  $app.querySelectorAll(".etagere").forEach((b) => (b.onclick = () => { S.porte = b.dataset.p; S.etagere = Number(b.dataset.e); vuePlan(); }));
+}
+
+// ---------- ranger une étagère ----------
+function vueRanger(r) {
+  nav("plan");
+  const livreSeul = r.p.get("livre");
+  if (r.p.get("p")) { S.porte = r.p.get("p"); S.etagere = Number(r.p.get("e")) || 1; }
+  const q = norm(S.rangerQ);
+  const ici = [...S.livres.values()].filter((l) => l.place && l.place.porte === S.porte && l.place.etagere === S.etagere).sort((a, b) => a.title.localeCompare(b.title, "fr"));
+  let candidats;
+  if (livreSeul && S.livres.get(livreSeul)) candidats = [S.livres.get(livreSeul)];
+  else candidats = [...S.livres.values()].filter((l) => !l.place && (!q || norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q))).sort(triLivres);
+  const total = [...S.livres.values()].filter((l) => !l.place).length;
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Ranger une étagère</div><h1>Porte ${esc(S.porte)} · étagère ${S.etagere}</h1></header>
+  <div class="contenu" style="padding-top:0">
+  <p class="doux" style="margin:0">1. Choisissez l'étagère. 2. Touchez chaque livre qui s'y trouve.</p>
+  ${meuble(S.porte, S.etagere)}
+  ${livreSeul ? `<div class="carte"><b>Où ranger « ${esc(candidats[0] ? candidats[0].title : "")} » ?</b><div class="petit doux">Choisissez l'étagère ci-dessus, puis validez.</div><button class="btn plein" id="ok1">Ranger ici (${esc(S.porte)}-${S.etagere})</button><a class="btn lien" href="#/livre/${esc(livreSeul)}">Annuler</a></div>`
+    : `<section class="carte"><div class="ligne ecart"><h2>Déjà sur cette étagère</h2><span class="petit doux">${ici.length}</span></div>
+      ${ici.length ? ici.map((l) => `<div class="rang"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}</span></div><button class="btn" style="min-height:40px" data-retirer="${l.id}">Retirer</button></div>`).join("") : `<div class="doux petit">Rien pour l'instant.</div>`}</section>
+    <section class="carte"><div class="ligne ecart"><h2>À ranger</h2><span class="petit doux">${total} restant${total > 1 ? "s" : ""}</span></div>
+      <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="rq" type="search" placeholder="Titre, auteur, couleur de tranche…" aria-label="Filtrer les livres à ranger" value="${esc(S.rangerQ)}"></label>
+      ${candidats.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="font-weight:700;color:#24402f">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("")}
+      ${candidats.length > 80 ? `<div class="mini doux">${candidats.length - 80} autres : affinez la recherche.</div>` : ""}
+      ${!candidats.length ? `<div class="doux petit">${total ? "Aucun livre ne correspond." : "Tous les livres sont rangés. Bravo !"}</div>` : ""}</section>`}
+  </div>`;
+  $app.querySelectorAll(".etagere").forEach((b) => (b.onclick = () => { S.porte = b.dataset.p; S.etagere = Number(b.dataset.e); vueRanger(livreSeul ? { p: new URLSearchParams("livre=" + livreSeul) } : { p: new URLSearchParams() }); }));
+  const ok1 = document.getElementById("ok1");
+  if (ok1) ok1.onclick = async () => { await updateDoc(doc(db, "books", livreSeul), { place: { porte: S.porte, etagere: S.etagere } }); toast(`Rangé en ${S.porte}-${S.etagere}.`); aller("#/livre/" + livreSeul); };
+  $app.querySelectorAll("[data-placer]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "books", b.dataset.placer), { place: { porte: S.porte, etagere: S.etagere } }); }));
+  $app.querySelectorAll("[data-retirer]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "books", b.dataset.retirer), { place: null }); }));
+  const rq = document.getElementById("rq");
+  if (rq) rq.oninput = () => { S.rangerQ = rq.value; const pos = rq.selectionStart; vueRanger({ p: new URLSearchParams() }); const n = document.getElementById("rq"); n.focus(); n.setSelectionRange(pos, pos); };
+}
+
+// ---------- scanner ----------
+let lecteur = null;
+async function arreterScan() { if (lecteur) { try { await lecteur.stop(); } catch { /* déjà arrêté */ } try { lecteur.clear(); } catch { /* rien */ } lecteur = null; } }
+window.addEventListener("hashchange", () => { if (route().v !== "scan") arreterScan(); });
+function vueScan() {
+  nav("scan");
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Code-barres</div><h1>Scanner un livre</h1>
+    <div class="onglets" role="group" aria-label="Mode">${[["verifier", "On l'a déjà ?"], ["ajouter", "Ajouter un livre"]].map(([k, t]) => `<button data-mode="${k}" class="${S.scanMode === k ? "on" : ""}">${t}</button>`).join("")}</div></header>
+  <div class="contenu" style="padding-top:0">
+    <div class="viseur" id="viseur"><div><p>La caméra sert à lire le code-barres (ISBN) au dos du livre.</p><button class="btn plein" id="cam">Activer la caméra</button></div></div>
+    <form class="ligne" id="fi"><input class="saisie" name="isbn" inputmode="numeric" placeholder="Ou tapez l'ISBN (13 chiffres)" aria-label="ISBN"><button class="btn" type="submit">OK</button></form>
+    <div id="res"></div>
+    <details class="carte"><summary style="font-weight:700;cursor:pointer">Pas de code-barres ? Saisir à la main</summary><form id="fm" style="display:flex;flex-direction:column;gap:10px;margin-top:10px">
+      <label class="champ">Titre<input class="saisie" name="title" required></label><label class="champ">Auteur (Nom, Prénom)<input class="saisie" name="author"></label>
+      <label class="champ">Année<input class="saisie" name="year"></label><button class="btn plein" type="submit">${S.scanMode === "ajouter" ? "Ajouter au catalogue" : "Vérifier"}</button></form></details>
+  </div>`;
+  $app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => { S.scanMode = b.dataset.mode; arreterScan(); vueScan(); if (S.scanRes) afficherRes(S.scanRes); }));
+  document.getElementById("cam").onclick = demarrerCam;
+  document.getElementById("fi").onsubmit = (e) => { e.preventDefault(); chercherIsbn(e.target.isbn.value); };
+  document.getElementById("fm").onsubmit = (e) => { e.preventDefault(); const f = e.target; afficherRes({ title: f.title.value.trim(), author: f.author.value.trim(), year: f.year.value.trim() || null, isbn: null, couverture: null }); };
+  if (S.scanRes) afficherRes(S.scanRes);
+}
+async function demarrerCam() {
+  if (!window.Html5Qrcode) return toast("Le lecteur de code-barres n'est pas encore chargé. Réessayez.");
+  const v = document.getElementById("viseur"); v.innerHTML = '<div id="lecteur" style="width:100%"></div>';
+  lecteur = new window.Html5Qrcode("lecteur", { formatsToSupport: [window.Html5QrcodeSupportedFormats.EAN_13], verbose: false });
+  try {
+    await lecteur.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 260, height: 120 } }, async (txt) => { await arreterScan(); document.getElementById("viseur").innerHTML = `<div><p>Code lu : ${esc(txt)}</p><button class="btn plein" id="cam">Scanner un autre livre</button></div>`; document.getElementById("cam").onclick = demarrerCam; chercherIsbn(txt); });
+  } catch (e) { v.innerHTML = `<div class="erreur">Caméra indisponible : autorisez-la dans le navigateur, ou tapez l'ISBN.</div>`; }
+}
+async function chercherIsbn(brut) {
+  const isbn = String(brut).replace(/[^0-9Xx]/g, "");
+  if (isbn.length !== 10 && isbn.length !== 13) return toast("Un ISBN compte 10 ou 13 chiffres.");
+  document.getElementById("res").innerHTML = `<div class="carte doux">Recherche du livre…</div>`;
+  let info = { isbn, title: "", author: "", year: null, couverture: null };
+  try {
+    const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`); const j = await r.json();
+    const v = j.items && j.items[0] && j.items[0].volumeInfo;
+    if (v) { info.title = v.title + (v.subtitle ? " : " + v.subtitle : ""); const a = (v.authors || [])[0] || ""; const p = a.split(" "); info.author = p.length > 1 ? p.slice(-1)[0] + ", " + p.slice(0, -1).join(" ") : a; info.year = (v.publishedDate || "").slice(0, 4) || null; }
+  } catch { /* on tente Open Library */ }
+  if (!info.title) {
+    try { const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`); const j = await r.json(); const v = j["ISBN:" + isbn]; if (v) { info.title = v.title; const a = (v.authors || [])[0]; if (a) { const p = a.name.split(" "); info.author = p.length > 1 ? p.slice(-1)[0] + ", " + p.slice(0, -1).join(" ") : a.name; } info.year = (v.publish_date || "").match(/\d{4}/)?.[0] || null; } } catch { /* rien */ }
+  }
+  info.couverture = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg?default=false`;
+  if (!info.title) { document.getElementById("res").innerHTML = `<div class="carte"><b>Livre non trouvé dans les catalogues en ligne.</b><div class="petit doux">Utilisez la saisie à la main ci-dessous.</div></div>`; return; }
+  afficherRes(info);
+}
+function trouverExistant(info) {
+  const t = norm(info.title), a = norm(nomCourt(info.author));
+  for (const l of S.livres.values()) {
+    if (info.isbn && l.isbn === info.isbn) return l;
+    const lt = norm(l.title);
+    if (t && (lt === t || (t.length > 5 && (lt.startsWith(t) || t.startsWith(lt)))) && (!a || norm(nomCourt(l.author)) === a || !l.author)) return l;
+  }
+  return null;
+}
+function afficherRes(info) {
+  S.scanRes = info;
+  const deja = trouverExistant(info);
+  const z = document.getElementById("res"); if (!z) return;
+  const tete = `<div class="ligne" style="gap:12px"><div style="width:46px;height:68px;border-radius:3px;background:#1f2a33;flex:none;overflow:hidden">${info.couverture ? `<img src="${esc(info.couverture)}" alt="" style="width:100%;height:100%;object-fit:cover" onerror="this.remove()">` : ""}</div><div><b style="font-size:17px">${esc(info.title)}</b><div class="petit doux">${esc(nomAuteur(info.author))}${info.year ? " · " + esc(info.year) : ""}</div></div></div>`;
+  if (deja) {
+    z.innerHTML = `<section class="carte">${tete}<div style="background:#f3e3c8;border-radius:10px;padding:10px 12px"><b>On l'a déjà !</b> ${esc(placeLongue(deja))}</div><div class="grille2"><a class="btn plein" href="#/livre/${deja.id}">Voir la fiche</a>${S.scanMode === "ajouter" ? `<button class="btn" id="double">Ajouter un exemplaire</button>` : `<a class="btn" href="#/moi">Mes envies</a>`}</div></section>`;
+    const d = document.getElementById("double"); if (d) d.onclick = async () => { await updateDoc(doc(db, "books", deja.id), { copies: (Number(deja.copies) || 1) + 1, ...(info.isbn && !deja.isbn ? { isbn: info.isbn } : {}) }); toast("Exemplaire ajouté."); };
+    return;
+  }
+  if (S.scanMode === "verifier") {
+    z.innerHTML = `<section class="carte">${tete}<div style="background:#dfe8df;border-radius:10px;padding:10px 12px"><b>Pas encore chez nous.</b></div><div class="grille2"><button class="btn plein" id="env">Ajouter à mes envies</button><button class="btn" id="ajt">L'ajouter au catalogue</button></div></section>`;
+    document.getElementById("env").onclick = async () => { await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: info.title, auteur: info.author, isbn: info.isbn || null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); toast("Ajouté à vos envies."); };
+    document.getElementById("ajt").onclick = () => { S.scanMode = "ajouter"; vueScan(); };
+    return;
+  }
+  const opts = Object.entries(PLAN.portes).flatMap(([p, n]) => Array.from({ length: n }, (_, i) => `${p}-${i + 1}`));
+  z.innerHTML = `<section class="carte">${tete}<label class="champ">Emplacement<select class="saisie" id="emp"><option value="">À ranger plus tard</option>${opts.map((o) => `<option ${o === `${S.porte}-${S.etagere}` ? "selected" : ""}>${o}</option>`).join("")}</select></label><button class="btn plein" id="ajouter">Ajouter au catalogue</button></section>`;
+  document.getElementById("ajouter").onclick = async () => {
+    const v = document.getElementById("emp").value; const [p, e] = v ? v.split("-") : [null, null];
+    const ref = await addDoc(collection(db, "books"), { title: info.title, author: info.author || "", year: info.year || null, isbn: info.isbn || null, couverture: info.isbn ? info.couverture : null, copies: 1, color: null, colorName: null, place: p ? { porte: p, etagere: Number(e) } : null, confirmTitle: false, confirmYear: false, toIdentify: false, ajoutePar: S.profil.nom, creeLe: serverTimestamp() });
+    S.scanRes = null; toast("Livre ajouté au catalogue."); aller("#/livre/" + ref.id);
+  };
+}
+
+// ---------- prêts ----------
+function vuePrets() {
+  nav("prets");
+  const fam = estFamille();
+  const pretes = [...S.livres.values()].filter((l) => l.pret).sort((a, b) => (a.pret.echeance?.seconds || 0) - (b.pret.echeance?.seconds || 0));
+  if (!fam) {
+    const chezMoi = pretes.filter((l) => l.pret.uid === S.profil.uid);
+    $app.innerHTML = `<header class="entete"><div class="surtitre">Mes emprunts</div><h1>Livres empruntés</h1></header><div class="contenu" style="padding-top:0">
+      <h2>Demandes en attente</h2>${S.demandes.filter((d) => d.statut === "en_attente").map((d) => `<div class="carte"><b>${esc(d.titre)}</b><div class="mini doux">Demandé le ${esc(dateFr(d.creeLe))}</div></div>`).join("") || '<div class="doux petit">Aucune.</div>'}
+      <h2>Chez moi</h2>${chezMoi.map((l) => `<a class="carte" href="#/livre/${l.id}" style="color:#2b2420"><b>${esc(l.title)}</b><div class="mini doux">Depuis le ${esc(dateFr(l.pret.depuis))} · à rendre vers le ${esc(dateFr(l.pret.echeance))}</div></a>`).join("") || '<div class="doux petit">Aucun livre emprunté pour l\'instant.</div>'}
+      <a class="btn plein" href="#/catalogue">Parcourir le catalogue</a></div>`;
+    return;
+  }
+  const att = S.demandes.filter((d) => d.statut === "en_attente");
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Les livres qui voyagent</div><h1>Prêts et demandes</h1></header><div class="contenu" style="padding-top:0">
+    <h2>Demande${att.length > 1 ? "s" : ""} à valider</h2>
+    ${att.map((d) => { const l = S.livres.get(d.livreId); return `<section class="carte"><div><b>${esc(d.nom)}</b> aimerait emprunter <b>${esc(d.titre)}</b>.</div><div class="mini doux">Reçue le ${esc(dateFr(d.creeLe))}${l ? " · " + esc(placeLongue(l)) : ""}${l && l.pret ? " · actuellement prêté" : ""}</div><div class="grille2"><button class="btn plein" data-ok="${d.id}" ${!l || l.pret ? "disabled" : ""}>Accepter</button><button class="btn" data-non="${d.id}">Refuser</button></div></section>`; }).join("") || '<div class="doux petit">Aucune demande en attente.</div>'}
+    <h2 style="margin-top:6px">Livres prêtés</h2>
+    ${pretes.map((l) => `<section class="carte"><div class="ligne ecart" style="align-items:flex-start"><div><b>${esc(l.title)}</b><div class="petit doux">${esc(nomAuteur(l.author))} · prêté à ${esc(l.pret.nom)}</div></div>${l.pret.rappele ? '<span class="badge pret">Rappel envoyé</span>' : ""}</div><div class="mini doux">Depuis le ${esc(dateFr(l.pret.depuis))} · rappel le ${esc(dateFr(l.pret.echeance))}${l.pret.email ? "" : " · pas d'e-mail, pas de rappel"}</div><button class="btn" data-rendu="${l.id}">Marquer comme rendu</button></section>`).join("") || '<div class="doux petit">Aucun livre prêté.</div>'}
+    <a class="btn pointille" href="#/admin">+ Inviter un proche</a></div>`;
+  $app.querySelectorAll("[data-ok]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; const d = S.demandes.find((x) => x.id === b.dataset.ok); const l = S.livres.get(d.livreId);
+    await enregistrerPret(l, { uid: d.uid, nom: d.nom, email: d.email || null }, d.id);
+    await updateDoc(doc(db, "requests", d.id), { statut: "acceptee", traiteePar: S.profil.nom, traiteeLe: serverTimestamp() });
+    if (d.email) await addDoc(collection(db, "outbox"), { vers: d.email, sujet: `Demande acceptée : ${d.titre}`, texte: `Bonne nouvelle ${d.nom} : votre demande pour « ${d.titre} » est acceptée par ${S.profil.nom}. Il ne reste plus qu'à convenir de la remise du livre.\n\n${APP_URL}`, envoye: false, creeLe: serverTimestamp() });
+    toast("Prêt accepté.");
+  }));
+  $app.querySelectorAll("[data-non]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; const d = S.demandes.find((x) => x.id === b.dataset.non);
+    await updateDoc(doc(db, "requests", d.id), { statut: "refusee", traiteePar: S.profil.nom, traiteeLe: serverTimestamp() });
+    if (d.email) await addDoc(collection(db, "outbox"), { vers: d.email, sujet: `Votre demande : ${d.titre}`, texte: `Bonjour ${d.nom}, « ${d.titre} » n'est pas disponible pour le moment. N'hésitez pas à en demander un autre !\n\n${APP_URL}`, envoye: false, creeLe: serverTimestamp() });
+    toast("Demande refusée.");
+  }));
+  $app.querySelectorAll("[data-rendu]").forEach((b) => (b.onclick = () => rendre_livre(S.livres.get(b.dataset.rendu))));
+}
+
+// ---------- moi : lectures, envies ----------
+function vueMoi() {
+  nav("moi");
+  const fam = estFamille();
+  if (!fam) {
+    $app.innerHTML = `<header class="entete"><div class="ligne"><div class="avatar">${esc((S.profil.nom || "?")[0].toUpperCase())}</div><div><h1 style="font-size:24px">${esc(S.profil.nom)}</h1><div class="petit doux">Proche · ${esc(S.profil.email)}</div></div></div></header>
+    <div class="contenu"><a class="btn" href="#/prets">Mes emprunts</a><button class="btn" id="dec">Se déconnecter</button></div>`;
+    document.getElementById("dec").onclick = () => signOut(auth); return;
+  }
+  const famille = S.membres.filter((m) => m.role !== "proche").sort((a, b) => (a.uid === S.profil.uid ? -1 : b.uid === S.profil.uid ? 1 : a.nom.localeCompare(b.nom, "fr")));
+  const qui = S.vueMembre || S.profil.uid; const soi = qui === S.profil.uid;
+  if (!S.lectures[qui]) { chargerLectures(qui); }
+  const lect = S.lectures[qui] || {};
+  const envies = soi ? S.envies : (S["envies_" + qui] || []);
+  const onglets = [["en_cours", "En cours"], ["lu", "Lus"], ["a_lire", "À lire"], ["envies", "Envies"]];
+  let corps;
+  if (S.ongletMoi === "envies") {
+    corps = envies.map((e) => `<div class="carte" style="flex-direction:row;align-items:center"><div style="flex:1"><b>${esc(e.titre)}</b><div class="mini doux">${esc(nomAuteur(e.auteur))}</div></div>${soi ? `<button class="btn" style="min-height:40px" data-env="${e.id}" aria-label="Retirer ${esc(e.titre)} des envies">Retirer</button>` : ""}</div>`).join("") || '<div class="doux petit">Aucune envie pour l\'instant.</div>';
+    if (soi) corps += `<form class="carte" id="fe"><b>Ajouter une envie</b><div class="grille2"><input class="saisie" name="titre" placeholder="Titre" aria-label="Titre" required><input class="saisie" name="auteur" placeholder="Auteur" aria-label="Auteur"></div><button class="btn plein" type="submit">Ajouter</button></form>`;
+  } else {
+    const ids = Object.entries(lect).filter(([, s]) => s === S.ongletMoi).map(([id]) => id);
+    corps = ids.map((id) => S.livres.get(id)).filter(Boolean).map((l) => `<a class="carte" href="#/livre/${l.id}" style="flex-direction:row;align-items:center;color:#2b2420"><div class="vignette" style="background:${esc(fond(l))}"></div><div style="flex:1;min-width:0"><b>${esc(l.title)}</b><div class="mini doux">${esc(nomAuteur(l.author))} · ${esc(place(l))}</div></div></a>`).join("") || '<div class="doux petit">Rien dans cette liste. Utilisez les boutons Lu / En cours / À lire sur la fiche d\'un livre.</div>';
+  }
+  $app.innerHTML = `<header class="entete"><div class="ligne"><div class="avatar" style="width:52px;height:52px;font-size:20px">${esc((S.profil.nom || "?")[0].toUpperCase())}</div><div><h1 style="font-size:24px">${esc(S.profil.nom)}</h1><div class="petit doux">Famille${estAdmin() ? " · administrateur" : ""}</div></div></div>
+    <div class="puces">${famille.map((m) => `<button class="puce ${m.uid === qui ? "on" : ""}" data-qui="${m.uid}">${esc(m.nom)}</button>`).join("")}</div>
+    <div class="onglets" role="tablist" aria-label="Listes">${onglets.map(([k, t]) => `<button role="tab" aria-selected="${S.ongletMoi === k}" class="${S.ongletMoi === k ? "on" : ""}" data-ong="${k}">${t}</button>`).join("")}</div></header>
+  <div class="contenu" style="padding-top:0">${corps}
+    <a class="btn pointille" href="#/scan">+ Ajouter un livre (scan ou saisie)</a>
+    <div style="border-top:1px solid #d8ccb4;padding-top:14px;display:flex;flex-direction:column;gap:8px"><div class="mini surtitre">Réglages</div>
+    <div class="grille2"><a class="btn" href="#/admin">${estAdmin() ? "Administration" : "Inviter un proche"}</a><button class="btn" id="dec">Se déconnecter</button></div></div></div>`;
+  $app.querySelectorAll("[data-qui]").forEach((b) => (b.onclick = () => { S.vueMembre = b.dataset.qui; vueMoi(); }));
+  $app.querySelectorAll("[data-ong]").forEach((b) => (b.onclick = () => { S.ongletMoi = b.dataset.ong; vueMoi(); }));
+  $app.querySelectorAll("[data-env]").forEach((b) => (b.onclick = async () => { await deleteDoc(doc(db, "users", S.profil.uid, "wishes", b.dataset.env)); await chargerLectures(S.profil.uid); }));
+  const fe = document.getElementById("fe"); if (fe) fe.onsubmit = async (e) => { e.preventDefault(); await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: fe.titre.value.trim(), auteur: fe.auteur.value.trim(), isbn: null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); };
+  document.getElementById("dec").onclick = () => signOut(auth);
+}
+
+// ---------- administration ----------
+async function vueAdmin() {
+  nav("moi");
+  const admin = estAdmin();
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Réglages</div><h1>${admin ? "Administration" : "Inviter un proche"}</h1></header>
+  <div class="contenu" style="padding-top:0">
+    <form class="carte" id="fi"><h2>Inviter quelqu'un</h2>
+      <div class="grille2"><label class="champ">Prénom<input class="saisie" name="nom" required></label><label class="champ">E-mail<input class="saisie" name="email" type="email" required></label></div>
+      ${admin ? `<label class="champ">Rôle<select class="saisie" name="role"><option value="proche">Proche (consulte et emprunte)</option><option value="famille">Famille (gère la bibliothèque)</option></select></label>` : `<input type="hidden" name="role" value="proche">`}
+      <button class="btn plein" type="submit">Envoyer l'invitation</button><div id="lien" class="mini doux"></div></form>
+    <section class="carte"><h2>Membres</h2>${S.membres.sort((a, b) => a.nom.localeCompare(b.nom, "fr")).map((m) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(m.nom)}</b><span class="mini doux">${esc(m.email)} · ${m.role === "proche" ? "proche" : m.role === "admin" ? "administrateur" : "famille"}</span></div>${admin && m.uid !== S.profil.uid ? `<button class="btn danger" style="min-height:40px" data-suppr="${m.uid}">Retirer</button>` : ""}</div>`).join("")}</section>
+    <section class="carte" id="invits"><h2>Invitations en attente</h2><div class="doux petit">Chargement…</div></section>
+    ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
+    <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
+  </div>`;
+  const fi = document.getElementById("fi");
+  fi.onsubmit = async (e) => {
+    e.preventDefault();
+    const email = fi.email.value.trim().toLowerCase(), nom = fi.nom.value.trim(), role = fi.role.value;
+    if (!emailValide(email)) return toast("Adresse e-mail incorrecte.");
+    if (S.membres.some((m) => m.email === email)) return toast("Cette personne a déjà un compte.");
+    const c = code();
+    await setDoc(doc(db, "invites", c), { nom, email, role, utilisee: false, creePar: S.profil.nom, creeLe: serverTimestamp() });
+    const lien = `${APP_URL}#/inscription?code=${c}`;
+    await addDoc(collection(db, "outbox"), { vers: email, sujet: `${S.profil.nom} vous invite au Marque-page`, texte: `Bonjour ${nom},\n\n${S.profil.nom} vous invite à rejoindre Le Marque-page, la bibliothèque de la famille${role === "proche" ? " : vous pourrez parcourir le catalogue et demander à emprunter des livres" : ""}.\n\nPour créer votre compte, ouvrez ce lien :\n${lien}\n\nÀ bientôt !`, envoye: false, creeLe: serverTimestamp() });
+    document.getElementById("lien").innerHTML = `Invitation enregistrée : l'e-mail partira dans l'heure. Vous pouvez aussi transmettre ce lien vous-même :<br><a href="${esc(lien)}" style="word-break:break-all">${esc(lien)}</a>`;
+    fi.reset(); chargerInvitations();
+  };
+  $app.querySelectorAll("[data-suppr]").forEach((b) => (b.onclick = async () => { const m = S.membres.find((x) => x.uid === b.dataset.suppr); if (confirm(`Retirer l'accès de ${m.nom} ? Son compte ne pourra plus rien voir.`)) await deleteDoc(doc(db, "users", m.uid)); }));
+  const fic = document.getElementById("fic"); if (fic) fic.onchange = () => importer(fic.files[0]);
+  document.getElementById("csv").onclick = exporterCsv;
+  chargerInvitations();
+}
+async function chargerInvitations() {
+  const z = document.getElementById("invits"); if (!z) return;
+  const qs = await getDocs(query(collection(db, "invites"), where("utilisee", "==", false)));
+  const l = qs.docs.map((d) => ({ id: d.id, ...d.data() }));
+  z.innerHTML = `<h2>Invitations en attente</h2>${l.map((i) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(i.nom)}</b><span class="mini doux">${esc(i.email)} · ${i.role}</span></div><button class="btn" style="min-height:40px" data-annul="${i.id}">Annuler</button></div>`).join("") || '<div class="doux petit">Aucune.</div>'}`;
+  z.querySelectorAll("[data-annul]").forEach((b) => (b.onclick = async () => { await deleteDoc(doc(db, "invites", b.dataset.annul)); chargerInvitations(); }));
+}
+async function importer(fichier) {
+  const z = document.getElementById("imp");
+  try {
+    const data = JSON.parse(await fichier.text());
+    if (data.format !== "marque-page-import-1" || !Array.isArray(data.books)) throw new Error("Ce n'est pas un fichier d'import du Marque-page.");
+    const deja = new Set([...S.livres.values()].map((l) => norm(l.title) + "|" + norm(l.author)));
+    const nouveaux = data.books.filter((b) => b.toIdentify || !deja.has(norm(b.title) + "|" + norm(b.author)));
+    if (!confirm(`Importer ${nouveaux.length} livre${nouveaux.length > 1 ? "s" : ""} (${data.books.length - nouveaux.length} déjà présent${data.books.length - nouveaux.length > 1 ? "s" : ""}) ?`)) return;
+    z.innerHTML = `<div class="doux petit">Import en cours…</div>`;
+    for (let i = 0; i < nouveaux.length; i += 400) {
+      const lot = writeBatch(db);
+      for (const b of nouveaux.slice(i, i + 400)) lot.set(doc(collection(db, "books")), { title: b.title, author: b.author || "", year: b.year ?? null, color: b.color || null, colorName: b.colorName || null, copies: b.copies || 1, photo: b.photo || null, source: b.source || null, notes: b.notes || null, confirmTitle: !!b.confirmTitle, confirmYear: !!b.confirmYear, toIdentify: !!b.toIdentify, isbn: null, couverture: null, place: null, creeLe: serverTimestamp() });
+      await lot.commit();
+    }
+    z.innerHTML = `<div class="badge">${nouveaux.length} livres importés. Ils sont tous « à ranger ».</div>`;
+  } catch (e) { z.innerHTML = `<div class="erreur">${esc(e.message)}</div>`; }
+}
+function lignesInventaire() {
+  return [...S.livres.values()].sort(triLivres);
+}
+function exporterCsv() {
+  const col = ["Titre", "Auteur", "Année", "Exemplaires", "Emplacement", "Statut", "ISBN", "Couleur de tranche", "Observations"];
+  const cel = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lignes = lignesInventaire().map((l) => [l.title, l.author, l.year, l.copies || 1, l.place ? `${PLAN.piece} ${l.place.porte}-${l.place.etagere}` : "À ranger", l.pret ? "Prêté à " + l.pret.nom : "Disponible", l.isbn, l.colorName, l.notes].map(cel).join(";"));
+  const blob = new Blob(["\ufeff" + [col.map(cel).join(";"), ...lignes].join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `inventaire-bibliotheque-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function vueImpression() {
+  nav("moi");
+  const l = lignesInventaire(); const vol = l.reduce((s, x) => s + (Number(x.copies) || 1), 0);
+  $app.innerHTML = `<div class="contenu impression"><div class="ligne ecart non-imprime"><a class="btn" href="#/admin">← Retour</a><button class="btn plein" id="imp">Imprimer / Enregistrer en PDF</button></div>
+  <h1>Inventaire de la bibliothèque</h1><div class="doux petit">${l.length} titres · ${vol} volumes · état au ${new Date().toLocaleDateString("fr-FR")}</div>
+  <table><thead><tr><th>Auteur</th><th>Titre</th><th>Année</th><th>Ex.</th><th>Emplacement</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(x.author)}</td><td>${esc(x.title)}</td><td>${esc(x.year ?? "")}</td><td>${esc(x.copies || 1)}</td><td>${esc(x.place ? `${x.place.porte}-${x.place.etagere}` : "à ranger")}</td></tr>`).join("")}</tbody></table></div>`;
+  document.getElementById("imp").onclick = () => window.print();
+}
+
+// ---------- installation hors ligne ----------
+if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+rendre();

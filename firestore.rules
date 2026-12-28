@@ -1,0 +1,83 @@
+rules_version = '2';
+// Règles de sécurité du Marque-page.
+// À coller dans la console Firebase : Firestore Database > Règles > Publier.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() { return request.auth != null; }
+    function emailAdmin() { return connecte() && request.auth.token.email.lower() == 'guinot.xavier89@gmail.com'; }
+    function moi() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
+    function membre() { return connecte() && exists(/databases/$(database)/documents/users/$(request.auth.uid)); }
+    function famille() { return membre() && moi().role in ['admin', 'famille']; }
+    function admin() { return membre() && moi().role == 'admin'; }
+    function invitation(code) { return get(/databases/$(database)/documents/invites/$(code)).data; }
+
+    // Profils
+    match /users/{uid} {
+      allow read: if membre() || (connecte() && request.auth.uid == uid);
+      allow create: if connecte() && request.auth.uid == uid && (
+        (emailAdmin() && request.resource.data.role == 'admin') ||
+        (request.resource.data.inviteCode is string
+          && exists(/databases/$(database)/documents/invites/$(request.resource.data.inviteCode))
+          && invitation(request.resource.data.inviteCode).utilisee == false
+          && invitation(request.resource.data.inviteCode).email == request.auth.token.email.lower()
+          && invitation(request.resource.data.inviteCode).role == request.resource.data.role
+          && request.resource.data.role in ['famille', 'proche'])
+      );
+      allow update: if admin() || (connecte() && request.auth.uid == uid && request.resource.data.role == resource.data.role);
+      allow delete: if admin();
+
+      // Lectures (lu, en cours, à lire) et envies de chacun
+      match /reading/{livre} {
+        allow read: if membre();
+        allow write: if connecte() && request.auth.uid == uid && famille();
+      }
+      match /wishes/{envie} {
+        allow read: if membre();
+        allow write: if connecte() && request.auth.uid == uid && famille();
+      }
+    }
+
+    // Invitations : lisibles avec le code (lien), gérées par la famille
+    match /invites/{code} {
+      allow get: if true;
+      allow list: if famille();
+      allow create: if famille() && request.resource.data.utilisee == false
+        && (admin() || request.resource.data.role == 'proche');
+      allow update: if famille() || (connecte()
+        && resource.data.email == request.auth.token.email.lower()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['utilisee', 'utiliseePar'])
+        && request.resource.data.utilisee == true);
+      allow delete: if famille();
+    }
+
+    // Livres : lus par tous les membres, gérés par la famille
+    match /books/{livre} {
+      allow read: if membre();
+      allow create, update: if famille();
+      allow delete: if admin();
+
+      // Avis : la famille voit tout ; les proches seulement les avis non privés
+      match /reviews/{uid} {
+        allow read: if famille() || (membre() && resource.data.prive == false);
+        allow write: if famille() && request.auth.uid == uid;
+      }
+    }
+
+    // Demandes d'emprunt
+    match /requests/{id} {
+      allow read: if famille() || (membre() && resource.data.uid == request.auth.uid);
+      allow create: if membre() && request.resource.data.uid == request.auth.uid && request.resource.data.statut == 'en_attente';
+      allow update: if famille();
+      allow delete: if admin();
+    }
+
+    // Boîte d'envoi : l'appli dépose les e-mails, le robot GitHub les envoie.
+    // Les proches ne peuvent écrire qu'à la famille.
+    match /outbox/{id} {
+      allow read, update, delete: if false;
+      allow create: if membre() && request.resource.data.envoye == false
+        && (famille() || (request.resource.data.versRole == 'famille' && !('vers' in request.resource.data)));
+    }
+  }
+}

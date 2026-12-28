@@ -1,0 +1,4 @@
+node_modules/
+import/
+*.json.local
+.DS_Store
