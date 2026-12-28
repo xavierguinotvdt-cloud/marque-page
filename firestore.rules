@@ -57,6 +57,14 @@ service cloud.firestore {
       allow create, update: if famille();
       allow delete: if admin();
 
+      // Notes en marge : écrites et lues par la famille ; chacun efface les siennes
+      match /notes/{note} {
+        allow read: if famille();
+        allow create: if famille() && request.resource.data.uid == request.auth.uid
+          && request.resource.data.texte is string && request.resource.data.texte.size() <= 1000;
+        allow delete: if famille() && (resource.data.uid == request.auth.uid || admin());
+      }
+
       // Avis : la famille voit tout ; les proches seulement les avis non privés
       match /reviews/{uid} {
         allow read: if famille() || (membre() && resource.data.prive == false);

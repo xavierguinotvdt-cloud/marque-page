@@ -16,6 +16,9 @@ const S = {
 };
 const estFamille = () => S.profil && (S.profil.role === "admin" || S.profil.role === "famille");
 const estAdmin = () => S.profil && S.profil.role === "admin";
+const SIGNETS = [["#8e2a23", "Rouge"], ["#2f5d46", "Vert"], ["#2d4a7a", "Bleu"], ["#b07a1f", "Ocre"], ["#6b3b6e", "Prune"], ["#4a4f55", "Ardoise"]];
+function couleurDe(m) { if (!m) return SIGNETS[0][0]; if (m.signet) return m.signet; let h = 0; for (const c of String(m.uid || m.nom || "")) h = (h * 31 + c.charCodeAt(0)) >>> 0; return SIGNETS[h % SIGNETS.length][0]; }
+const maCouleur = () => couleurDe(S.membres.find((m) => m.uid === S.profil.uid) || S.profil);
 const $app = document.getElementById("app");
 const $nav = document.getElementById("nav");
 
@@ -44,17 +47,16 @@ const ico = {
 const svg = (p, s = 22, c = "currentColor") => `<svg aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
 
 // ---------- navigation ----------
-function route() { const h = location.hash.replace(/^#\/?/, ""); const [chemin, qs] = h.split("?"); const parts = chemin.split("/").filter(Boolean); return { v: parts[0] || "catalogue", id: parts[1], p: new URLSearchParams(qs || "") }; }
+function route() { const h = location.hash.replace(/^#\/?/, ""); const [chemin, qs] = h.split("?"); const parts = chemin.split("/").filter(Boolean); return { v: parts[0] || "sommaire", id: parts[1], p: new URLSearchParams(qs || "") }; }
 function aller(h) { if (location.hash === h) rendre(); else location.hash = h; }
-window.addEventListener("hashchange", () => { window.scrollTo(0, 0); rendre(); });
+window.addEventListener("hashchange", () => { window.scrollTo(0, 0); S.tourne = true; rendre(); });
 
 function nav(actif) {
   if (!S.profil) { $nav.hidden = true; return; }
-  const items = estFamille()
-    ? [["catalogue", "Notre bibliothèque", ico.cat], ["plan", "Plan", ico.plan], ["scan", "Scanner", ico.scan], ["prets", "Prêts", ico.pret], ["moi", "Moi", ico.moi]]
-    : [["catalogue", "Notre bibliothèque", ico.cat], ["plan", "Plan", ico.plan], ["prets", "Mes emprunts", ico.pret], ["moi", "Moi", ico.moi]];
+  actif = { plan: "sommaire", scan: "sommaire", serie: "sommaire", cherche: "sommaire", auteurs: "catalogue" }[actif] || actif;
+  const items = [["sommaire", "Sommaire"], ["catalogue", "Livres"], ["prets", estFamille() ? "Prêts" : "Emprunts"], ["moi", "Moi"]];
   $nav.style.gridTemplateColumns = `repeat(${items.length}, minmax(0,1fr))`;
-  $nav.innerHTML = items.map(([v, l, i]) => `<a href="#/${v}" class="${v === actif ? "on" : ""}" ${v === actif ? 'aria-current="page"' : ""}>${svg(i)}${l}</a>`).join("");
+  $nav.innerHTML = items.map(([v, l]) => `<a href="#/${v}" class="${v === actif ? "on" : ""}" ${v === actif ? 'aria-current="page"' : ""}>${l}</a>`).join("");
   $nav.hidden = false;
 }
 
@@ -101,11 +103,14 @@ function rendre() {
   const r = route();
   if (!S.user) { $nav.hidden = true; return r.v === "inscription" ? vueInscription(r.p.get("code")) : vueConnexion(); }
   if (!S.profil) return;
-  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
+  if (r.v === "serie" && document.getElementById("serieRoot") && !S.tourne) return majSerie();
+  if (r.v === "scan" && lecteur && !S.tourne) return;
+  const vues = { sommaire: vueSommaire, cherche: vueCherche, auteurs: vueAuteurs, serie: vueSerie, catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
   const f = vues[r.v] || vueCatalogue;
   if (r.v !== "admin") S.dernierVue = r.v;
-  if (!estFamille() && ["scan", "ranger", "admin", "impression", "stats", "lectures"].includes(r.v)) return vueCatalogue(r);
+  if (!estFamille() && ["scan", "ranger", "serie", "admin", "impression", "stats", "lectures"].includes(r.v)) return vueCatalogue(r);
   f(r);
+  if (S.tourne) { S.tourne = false; $app.classList.remove("tourne"); void $app.offsetWidth; $app.classList.add("tourne"); }
 }
 
 // ---------- connexion ----------
@@ -205,15 +210,168 @@ async function enregistrerCouvImportee(l, data) {
   await updateDoc(doc(db, "books", l.id), { couverture: "fs", couvV: v, couvertureSource: "Importée", couvertureRetiree: false });
 }
 
+// ---------- sommaire (accueil) ----------
+const romain = ["I.", "II.", "III.", "IV.", "V.", "VI.", "VII."];
+const echeanceMs = (p) => p && p.echeance ? (p.echeance.toMillis ? p.echeance.toMillis() : p.echeance.seconds * 1000) : 0;
+function vueSommaire() {
+  nav("sommaire");
+  const fam = estFamille(), L = [...S.livres.values()], moi = S.profil.uid;
+  const auteurs = new Set(L.filter((l) => l.author).map((l) => norm(l.author))).size;
+  const pretes = L.filter((l) => l.pret);
+  const chap = fam
+    ? [["#/catalogue", "Tous nos livres", L.length], ["#/auteurs", "Index des auteurs", auteurs], ["#/plan", "Plan et rangement", "›"], ["#/prets", "Les prêts en cours", pretes.length || "›"], ["#/moi", "Mes lectures", "›"], ["#/stats", "Statistiques", "›"]]
+    : [["#/catalogue", "Tous nos livres", L.length], ["#/auteurs", "Index des auteurs", auteurs], ["#/plan", "Le plan du meuble", "›"], ["#/prets", "Mes emprunts", "›"], ["#/moi", "Moi", "›"]];
+  const rappels = [];
+  const lect = S.lectures[moi] || {};
+  Object.entries(lect).filter(([, st]) => st === "en_cours").map(([id]) => S.livres.get(id)).filter(Boolean).slice(0, 2)
+    .forEach((l) => rappels.push(`<a href="#/livre/${l.id}"><span class="signet" style="background:${esc(maCouleur())}" aria-hidden="true"></span><span>Reprendre <i>${esc(l.title)}</i></span></a>`));
+  if (fam) {
+    pretes.filter((l) => echeanceMs(l.pret) && echeanceMs(l.pret) < Date.now()).forEach((l) => rappels.push(`<a href="#/prets"><span class="marque" aria-hidden="true">!</span><span><i>${esc(l.title)}</i> à récupérer chez ${esc(l.pret.nom)}</span></a>`));
+    const att = S.demandes.filter((d) => d.statut === "en_attente").length;
+    if (att) rappels.push(`<a href="#/prets"><span class="marque" aria-hidden="true">?</span><span>${att} demande${att > 1 ? "s" : ""} d'emprunt à valider</span></a>`);
+  } else {
+    pretes.filter((l) => l.pret.uid === moi).forEach((l) => rappels.push(`<a href="#/prets"><span class="marque" aria-hidden="true">!</span><span><i>${esc(l.title)}</i> à rendre${echeanceMs(l.pret) ? " vers le " + esc(dateFr(l.pret.echeance)) : ""}</span></a>`));
+  }
+  $app.innerHTML = `<header class="entete" style="position:relative">
+    <span class="signet" style="position:absolute;top:0;right:28px;width:24px;height:92px;background:#8e2a23" aria-hidden="true"></span>
+    <div class="surtitre">${esc(PLAN.piece)} · ${esc(PLAN.meuble)}</div>
+    <h1 style="font-size:42px;padding-right:44px">Le Marque-page</h1>
+    <div class="ornement" aria-hidden="true"><span>···</span></div>
+    <form class="ligne" id="fq"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q2" type="search" placeholder="Chercher dans l'index…" aria-label="On l'a déjà ? Chercher un titre ou un auteur" autocomplete="off"></label>${fam ? `<a class="rond" href="#/scan" id="scanv" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</form>
+  </header>
+  <div class="contenu" style="padding-top:4px">
+    <div class="surtitre" style="text-align:center">Sommaire</div>
+    <nav class="toc" aria-label="Sommaire">${chap.map(([h, t, d], i) => `<a href="${h}"><span class="n">${romain[i]}</span><span>${esc(t)}</span><span class="pts"></span><span class="d">${esc(d)}</span></a>`).join("")}</nav>
+    <section class="carte aujourdhui"><div class="surtitre">Aujourd'hui</div>${rappels.length ? rappels.join("") : `<div class="doux" style="font-style:italic">Rien à signaler. Bonne lecture !</div>`}</section>
+    <div class="folio">— i —</div>
+  </div>`;
+  const q2 = document.getElementById("q2");
+  q2.oninput = () => { S.q2 = q2.value; aller("#/cherche"); };
+  document.getElementById("fq").onsubmit = (e) => { e.preventDefault(); S.q2 = q2.value; aller("#/cherche"); };
+  const sv = document.getElementById("scanv"); if (sv) sv.onclick = () => { S.scanMode = "verifier"; S.scanRes = null; };
+}
+
+// ---------- « On l'a ? » : réponse immédiate ----------
+function chercherLivres(q) {
+  const mots = norm(q).split(" ").filter(Boolean); if (!mots.length) return [];
+  return [...S.livres.values()].filter((l) => { const h = norm(l.title + " " + l.author); return mots.every((m) => h.includes(m)); }).sort(triLivres);
+}
+function vueCherche() {
+  nav("cherche");
+  const fam = estFamille(), q = S.q2 || "", res = chercherLivres(q);
+  const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
+  let corps;
+  if (!norm(q)) corps = `<div class="doux" style="font-style:italic;text-align:center;padding:20px 0">Tapez un titre ou un auteur : la réponse s'affiche aussitôt.</div>`;
+  else if (res.length) corps = `<div class="reponse"><h1>Oui, on l'a.</h1><div class="doux">${res.length} livre${res.length > 1 ? "s répondent" : " répond"} à « ${esc(q.trim())} »</div></div>
+    <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
+    ${fam ? `<div class="carte"><div style="font-style:italic">Ce n'est pas celui que vous cherchez ?</div><button class="btn" id="env">Ajouter « ${esc(q.trim())} » à mes envies</button></div>` : ""}`;
+  else corps = `<div class="reponse"><h1>Pas chez nous.</h1><div class="doux">Aucun livre ne répond à « ${esc(q.trim())} »</div></div>${fam ? `<button class="btn plein" id="env">Ajouter « ${esc(q.trim())} » à mes envies</button>` : ""}`;
+  $app.innerHTML = `<div class="contenu" style="padding-top:8px">
+    <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>On l'a ?</span></div>
+    <div class="ligne"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q2" type="search" placeholder="Titre ou auteur" aria-label="Chercher un titre ou un auteur" autocomplete="off" value="${esc(q)}"></label>${fam ? `<a class="rond" href="#/scan" id="scanv" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</div>
+    ${corps}</div>`;
+  const q2 = document.getElementById("q2");
+  q2.focus(); q2.setSelectionRange(q.length, q.length);
+  q2.oninput = () => { S.q2 = q2.value; const pos = q2.selectionStart; vueCherche(); const n = document.getElementById("q2"); n.setSelectionRange(pos, pos); };
+  const env = document.getElementById("env");
+  if (env) env.onclick = async () => { env.disabled = true; await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: q.trim(), auteur: "", isbn: null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); toast("Ajouté à vos envies."); };
+  const sv = document.getElementById("scanv"); if (sv) sv.onclick = () => { S.scanMode = "verifier"; S.scanRes = null; };
+}
+
+// ---------- index des auteurs ----------
+function vueAuteurs() {
+  nav("auteurs");
+  const parAuteur = new Map();
+  for (const l of S.livres.values()) { if (!l.author || l.toIdentify) continue; const k = l.author.trim(); parAuteur.set(k, (parAuteur.get(k) || 0) + 1); }
+  const liste = [...parAuteur.entries()].sort((a, b) => norm(a[0]).localeCompare(norm(b[0]), "fr"));
+  const groupes = new Map();
+  liste.forEach(([a, n]) => { const c = norm(a)[0] || "#"; const L = /[a-z]/.test(c) ? c.toUpperCase() : "#"; if (!groupes.has(L)) groupes.set(L, []); groupes.get(L).push([a, n]); });
+  const lettres = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
+  $app.innerHTML = `<div class="contenu" style="padding-top:8px;padding-right:60px">
+    <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>Chapitre II</span></div>
+    <h1>Index des auteurs</h1>
+    <div class="index">${[...groupes.entries()].map(([L, items]) => `<div id="L-${L}"><div class="index-lettre">${L}</div>${items.map(([a, n]) => { const i = a.indexOf(","); const nom = i > 0 ? a.slice(0, i) : a, reste = i > 0 ? a.slice(i) : ""; return `<a href="#/catalogue?auteur=${encodeURIComponent(a)}"><span><span class="nom">${esc(nom)}</span>${esc(reste)}</span><span class="toc pts" style="flex:1;border-bottom:1.5px dotted #a8956e;transform:translateY(-6px)"></span><span class="doux" style="font-size:17px">${n}</span></a>`; }).join("")}</div>`).join("") || `<div class="doux">Aucun auteur pour l'instant.</div>`}</div>
+  </div>
+  <nav class="rail" aria-label="Aller à une lettre">${lettres.map((x) => `<button type="button" data-l="${x}" class="${groupes.has(x) ? "" : "vide"}" ${groupes.has(x) ? "" : 'disabled aria-hidden="true"'}>${x}</button>`).join("")}</nav>`;
+  const doux = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  $app.querySelectorAll("[data-l]").forEach((b) => (b.onclick = () => { const z = document.getElementById("L-" + b.dataset.l); if (z) z.scrollIntoView({ behavior: doux ? "auto" : "smooth", block: "start" }); }));
+}
+
+// ---------- rangement en série (scan) ----------
+function etagereSuivante(p, e) { const portes = Object.keys(PLAN.portes); if (e < PLAN.portes[p]) return [p, e + 1]; const i = portes.indexOf(p); return i < portes.length - 1 ? [portes[i + 1], 1] : null; }
+function vueSerie(r) {
+  nav("serie");
+  if (r.p.get("p") && PLAN.portes[r.p.get("p")]) { S.porte = r.p.get("p"); S.etagere = Math.min(PLAN.portes[S.porte], Math.max(1, Number(r.p.get("e")) || 1)); }
+  const cle = `${S.porte}-${S.etagere}`; S.serieLog = S.serieLog || {}; S.serieLog[cle] = S.serieLog[cle] || [];
+  const suiv = etagereSuivante(S.porte, S.etagere);
+  $app.innerHTML = `<div class="contenu" style="padding-top:8px" id="serieRoot">
+    <div class="courant"><a href="#/plan">${svg(ico.retour, 14)}Plan</a><span>Rangement en série</span></div>
+    <div><h1>Porte ${esc(S.porte)}, étagère ${S.etagere}</h1><details id="chgEt"><summary class="btn lien" style="display:inline-flex;cursor:pointer;padding:0">Changer d'étagère</summary><div style="margin-top:8px">${meuble(S.porte, S.etagere)}</div></details></div>
+    <div class="viseur" id="viseurSerie"><div><p>Scannez les livres de cette étagère un par un : chacun est rangé aussitôt.</p><button class="btn plein" style="background:#f4eee1;color:#2b2420" id="camS">Activer la caméra</button></div></div>
+    <form class="ligne" id="fiS"><input class="saisie" name="isbn" inputmode="numeric" placeholder="Ou tapez l'ISBN" aria-label="ISBN"><button class="btn" type="submit">OK</button></form>
+    <div class="ligne ecart" style="border-bottom:1px solid #cdbf9f;padding-bottom:6px"><span class="surtitre">Rangés à l'instant</span><span id="serieN" style="font-size:24px;color:#8e2a23">0</span></div>
+    <div id="serieLog" style="display:flex;flex-direction:column;gap:10px"></div>
+    <div class="mini doux" id="serieIci"></div>
+    <div class="grille2">${suiv ? `<a class="btn plein" href="#/serie?p=${suiv[0]}&e=${suiv[1]}" id="suivS">Étagère suivante</a>` : `<span></span>`}<a class="btn" href="#/plan">Terminer</a></div>
+  </div>`;
+  majSerie();
+  $app.querySelectorAll(".etagere").forEach((b) => (b.onclick = () => aller(`#/serie?p=${b.dataset.p}&e=${b.dataset.e}`)));
+  document.getElementById("camS").onclick = demarrerCamSerie;
+  document.getElementById("fiS").onsubmit = (e) => { e.preventDefault(); const v = e.target.isbn.value; e.target.isbn.value = ""; traiterCodeSerie(v); };
+  if (S.serieCam) demarrerCamSerie();
+}
+function majSerie() {
+  const cle = `${S.porte}-${S.etagere}`, log = (S.serieLog || {})[cle] || [];
+  const z = document.getElementById("serieLog"); if (!z) return;
+  document.getElementById("serieN").textContent = log.filter((x) => x.etat === "ok").length;
+  z.innerHTML = log.slice().reverse().map((x, j) => { const i = log.length - 1 - j; const m = { ok: ['<span style="color:#2f6b48" aria-hidden="true">✓</span>', ""], att: ['<span class="doux" aria-hidden="true">…</span>', ""], inc: ['<span style="color:#8e2a23" aria-hidden="true">?</span>', ""] }[x.etat];
+    return `<div class="ligne" style="align-items:baseline;gap:10px;font-size:18px">${m[0]}<span style="flex:1">${x.html}${x.etat === "inc" && x.info ? ` <button class="btn lien" style="min-height:32px;padding:0;font-size:16px" data-ajs="${i}">L'ajouter ici</button>` : ""}</span></div>`; }).join("") || `<div class="doux" style="font-style:italic">Aucun livre scanné pour l'instant.</div>`;
+  const ici = compteEtagere(S.porte, S.etagere); const zi = document.getElementById("serieIci"); if (zi) zi.textContent = `${ici} livre${ici > 1 ? "s" : ""} sur cette étagère en tout.`;
+  z.querySelectorAll("[data-ajs]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true; const x = log[Number(b.dataset.ajs)], info = x.info;
+    await addDoc(collection(db, "books"), { title: info.title, author: info.author || "", year: info.year || null, isbn: info.isbn || null, couverture: info.isbn ? info.couverture : null, copies: 1, color: null, colorName: null, place: { porte: S.porte, etagere: S.etagere }, confirmTitle: false, confirmYear: false, toIdentify: false, ajoutePar: S.profil.nom, creeLe: serverTimestamp() });
+    x.etat = "ok"; x.html = `<i>${esc(info.title)}</i> <span class="doux">· ajouté</span>`; x.info = null; majSerie();
+  }));
+}
+async function demarrerCamSerie() {
+  if (!window.Html5Qrcode) return toast("Le lecteur de code-barres n'est pas encore chargé. Réessayez.");
+  const v = document.getElementById("viseurSerie"); if (!v) return;
+  await arreterScan();
+  v.innerHTML = '<div id="lecteurSerie" style="width:100%"></div>';
+  lecteur = new window.Html5Qrcode("lecteurSerie", { formatsToSupport: [window.Html5QrcodeSupportedFormats.EAN_13], verbose: false });
+  try { await lecteur.start({ facingMode: "environment" }, { fps: 10, qrbox: { width: 260, height: 110 } }, (txt) => traiterCodeSerie(txt)); S.serieCam = true; }
+  catch (e) { S.serieCam = false; lecteur = null; v.innerHTML = `<div class="erreur">Caméra indisponible : autorisez-la dans le navigateur, ou tapez l'ISBN.</div>`; }
+}
+async function traiterCodeSerie(brut) {
+  const isbn = String(brut).replace(/[^0-9Xx]/g, "");
+  if (isbn.length !== 10 && isbn.length !== 13) return toast("Un ISBN compte 10 ou 13 chiffres.");
+  if (S.serieDernier === isbn && Date.now() - (S.serieT || 0) < 5000) return;
+  S.serieDernier = isbn; S.serieT = Date.now();
+  const p = S.porte, e = S.etagere, cle = `${p}-${e}`, log = S.serieLog[cle];
+  const x = { etat: "att", html: `<span class="doux">Code ${esc(isbn)}…</span>` }; log.push(x); majSerie();
+  if (navigator.vibrate) try { navigator.vibrate(60); } catch { /* rien */ }
+  let l = [...S.livres.values()].find((b) => b.isbn === isbn), info = null;
+  if (!l) { info = await infoIsbn(isbn); if (info.title) l = trouverExistant(info); }
+  if (l) {
+    const deja = l.place && l.place.porte === p && l.place.etagere === e;
+    if (!deja) await updateDoc(doc(db, "books", l.id), { place: { porte: p, etagere: e }, ...(l.isbn ? {} : { isbn }) });
+    x.etat = "ok"; x.html = `<i>${esc(l.title)}</i> <span class="doux">· ${esc(nomCourt(l.author))}${deja ? " · déjà ici" : l.place ? ` · venait de ${esc(l.place.porte)}-${esc(l.place.etagere)}` : ""}</span>`;
+  } else if (info && info.title) { x.etat = "inc"; x.info = info; x.html = `<i>${esc(info.title)}</i> <span class="doux">n'est pas dans notre bibliothèque.</span>`; }
+  else { x.etat = "inc"; x.html = `<span style="font-style:italic">Code ${esc(isbn)} inconnu : <a href="#/ranger?p=${p}&e=${e}">le choisir dans la liste</a></span>`; }
+  majSerie();
+}
+
 // ---------- catalogue ----------
 const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
 function couverture(l, taille = "") {
   const img = l.couverture === "fs" ? `<img data-couv="${esc(l.id)}" data-v="${esc(l.couvV || 0)}" alt="" ${couvCache.has(l.id + ":" + (l.couvV || 0)) ? `src="${couvCache.get(l.id + ":" + (l.couvV || 0))}"` : 'style="opacity:0"'}>`
     : l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
-  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomCourt(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
+  const lit = S.profil && (S.lectures[S.profil.uid] || {})[l.id] === "en_cours";
+  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${lit ? `<span class="ruban" style="background:${esc(maCouleur())}" title="Vous le lisez"></span>` : ""}${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomCourt(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
 }
-function vueCatalogue() {
+function vueCatalogue(r) {
   nav("catalogue");
+  if (r && r.p && r.p.get("auteur") !== null) { S.q = r.p.get("auteur"); S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer"] : ["Tous", "Disponibles"];
   if (!filtres.includes(S.filtre)) S.filtre = "Tous";
   const q = norm(S.q);
@@ -228,12 +386,13 @@ function vueCatalogue() {
   }).sort(triLivres);
   const vol = tous.reduce((s, l) => s + (Number(l.copies) || 1), 0);
   $app.innerHTML = `<header class="entete">
-    <div class="ligne ecart"><div><div class="surtitre">Bonjour ${esc(S.profil.nom)}</div><h1>Notre bibliothèque</h1></div><a href="#/moi" class="avatar" aria-label="Mon profil">${esc((S.profil.nom || "?")[0].toUpperCase())}</a></div>
-    <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="q" type="search" placeholder="Titre, auteur, couleur…" aria-label="Rechercher un livre" value="${esc(S.q)}"></label>
+    <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>Chapitre I</span></div>
+    <h1>Tous nos livres</h1>
+    <div class="ligne"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q" type="search" placeholder="Titre, auteur, couleur…" aria-label="Rechercher un livre" value="${esc(S.q)}"></label>${estFamille() ? `<a class="rond" href="#/scan" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</div>
     <div class="puces">${filtres.map((f) => `<button class="puce ${f === S.filtre ? "on" : ""}" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
   </header>
   <div class="contenu" style="padding-top:0">
-    <div class="ligne ecart petit"><div class="doux"><strong style="color:#2b2420">${liste.length}</strong> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px">${estFamille() ? '<a href="#/stats" style="font-weight:600">Statistiques</a>' : ""}<a href="#/plan" style="font-weight:600">Plan →</a></span></div>
+    <div class="ligne ecart petit"><div class="doux"><span style="color:#2b2420">${liste.length}</span> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px"><a href="#/auteurs">Index des auteurs</a><a href="#/plan">Plan</a></span></div>
     ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
       : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Notre bibliothèque est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Notre bibliothèque est vide pour l'instant."}</div>`}
   </div>`;
@@ -251,14 +410,24 @@ async function vueLivre(r) {
   const maDemande = S.demandes.find((d) => d.livreId === l.id && d.uid === S.profil.uid && d.statut === "en_attente");
   const statut = (S.lectures[S.profil.uid] || {})[l.id];
   const alerte = [l.confirmTitle && "titre à confirmer", l.confirmYear && "date à confirmer", l.toIdentify && "livre à identifier"].filter(Boolean);
-  $app.innerHTML = `<div class="contenu" style="padding-top:16px">
-    <div class="ligne ecart"><a href="#/catalogue" class="avatar" style="background:#fffaf0;border:1px solid #d8ccb4" aria-label="Retour à notre bibliothèque">${svg(ico.retour, 20, "#24402f")}</a>${l.pret ? `<span class="badge pret">Prêté${fam ? " à " + esc(l.pret.nom) : ""}</span>` : `<span class="badge">Disponible</span>`}</div>
-    <div class="ligne" style="align-items:flex-end;gap:16px"><div style="width:118px;flex:none">${couverture(l)}</div>
-      <div style="display:flex;flex-direction:column;gap:6px;min-width:0"><h1 style="font-size:22px;line-height:1.2">${esc(l.title)}</h1><div style="font-weight:600">${esc(nomAuteur(l.author))}</div>
-      <div class="petit doux">${l.year ? "Parution : " + esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}${l.isbn ? ` · ISBN ${esc(l.isbn)}` : ""}</div>
-      ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div></div>
+  $app.innerHTML = `<div class="contenu" style="padding-top:8px">
+    <div class="courant"><a href="#/catalogue">${svg(ico.retour, 14)}Livres</a><span>${l.place ? `Porte ${esc(l.place.porte)} · étagère ${esc(l.place.etagere)}` : "À ranger"}</span></div>
+    <div class="titrepage">${l.couverture ? `<div style="width:112px">${couverture(l)}</div>` : ""}<div class="auteur">${esc(nomAuteur(l.author))}</div><h1>${esc(l.title)}</h1>
+      <div class="doux">${l.year ? esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}</div><div class="ornement" style="width:150px" aria-hidden="true"><span>···</span></div>
+      ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div>
     <section id="resume">${l.resume ? blocResume(l) : fam && (l.resumeRecherche || 0) < 2 && !l.toIdentify ? '<div class="mini doux">Recherche du résumé…</div>' : ""}</section>
-    ${l.notes ? `<div class="petit doux">${esc(l.notes)}</div>` : ""}
+    <div class="fil">
+      <div><span class="k">Statut</span><span>${l.pret ? `Prêté${fam ? " à " + esc(l.pret.nom) : ""}` : "Disponible"}</span></div>
+      <div><span class="k">Emplacement</span><span style="flex:1">${esc(placeLongue(l))}</span>${fam ? `<a href="#/ranger?livre=${l.id}">${l.place ? "Déplacer" : "Ranger"}</a>` : `<a href="#/plan">Plan</a>`}</div>
+      ${fam ? `<div><span class="k">Signets</span><span id="signets" style="display:flex;flex-direction:column;gap:6px;flex:1"></span></div>` : ""}
+      ${l.isbn ? `<div><span class="k">ISBN</span><span>${esc(l.isbn)}</span></div>` : ""}
+    </div>
+    ${l.notes ? `<div class="petit doux" style="font-style:italic">${esc(l.notes)}</div>` : ""}
+    <div id="actions" style="display:flex;flex-direction:column;gap:10px"></div>
+    ${fam ? `<div class="grille3" role="group" aria-label="Ma lecture">${[["lu", "Lu"], ["en_cours", "En cours"], ["a_lire", "À lire"]].map(([k, t]) => `<button class="btn ${statut === k ? "plein" : ""}" data-lect="${k}">${t}</button>`).join("")}</div>` : ""}
+    ${fam ? `<section style="display:flex;flex-direction:column;gap:10px"><div class="surtitre">Notes en marge</div><div id="marges" class="doux petit">Chargement…</div>
+      <form id="fmarge" style="display:flex;flex-direction:column;gap:8px"><textarea class="saisie" name="t" style="min-height:70px" placeholder="Une citation, une remarque…" aria-label="Ajouter une note en marge" maxlength="1000"></textarea><button class="btn" type="submit">Ajouter une note</button></form></section>` : ""}
+    <section style="display:flex;flex-direction:column;gap:10px"><h2>Avis de la famille</h2><div id="avis" class="doux petit">Chargement…</div><div id="monAvis"></div></section>
     ${fam ? `<details class="carte" ${S.couvOuvert === l.id ? "open" : ""} id="detCouv"><summary style="font-weight:700;cursor:pointer;min-height:30px">Couverture</summary>
       <div style="display:flex;flex-direction:column;gap:10px">
         <label class="btn plein" style="cursor:pointer">Importer une image (ordinateur ou téléphone)<input type="file" accept="image/*" id="ficCouv" class="cache"></label>
@@ -267,10 +436,6 @@ async function vueLivre(r) {
         <div class="grille2"><button class="btn" type="button" id="cherchCouv">Voir les couvertures possibles</button>${l.couverture ? `<button class="btn" type="button" id="retCouv">Retirer la couverture</button>` : ""}</div>
         <div id="etatCouv" class="mini doux"></div><div id="choixCouv" style="display:flex;flex-direction:column;gap:10px"></div>
       </div></details>` : ""}
-    <section class="carte" style="flex-direction:row;align-items:center"><div style="flex:1"><div class="mini surtitre">Où le trouver</div><div style="font-weight:700;margin-top:2px">${esc(placeLongue(l))}</div></div>${fam ? `<a href="#/ranger?livre=${l.id}" style="font-weight:600">${l.place ? "Déplacer" : "Ranger"} →</a>` : `<a href="#/plan" style="font-weight:600">Plan →</a>`}</section>
-    <div id="actions" style="display:flex;flex-direction:column;gap:10px"></div>
-    ${fam ? `<div class="grille3" role="group" aria-label="Ma lecture">${[["lu", "Lu"], ["en_cours", "En cours"], ["a_lire", "À lire"]].map(([k, t]) => `<button class="btn ${statut === k ? "plein" : ""}" data-lect="${k}">${t}</button>`).join("")}</div>` : ""}
-    <section style="display:flex;flex-direction:column;gap:10px"><h2>Avis de la famille</h2><div id="avis" class="doux petit">Chargement…</div><div id="monAvis"></div></section>
     ${fam ? `<details class="carte"><summary style="font-weight:700;cursor:pointer;min-height:30px">Modifier la fiche</summary>
       <form id="edit" style="display:flex;flex-direction:column;gap:10px">
         <label class="champ">Titre<input class="saisie" name="title" value="${esc(l.title)}" required></label>
@@ -334,6 +499,7 @@ async function vueLivre(r) {
   const sp = document.getElementById("suppr");
   if (sp) sp.onclick = async () => { if (confirm(`Supprimer définitivement « ${l.title} » de notre bibliothèque ?`)) { await deleteDoc(doc(db, "books", l.id)); aller("#/catalogue"); } };
   chargerAvis(l);
+  if (fam) { dessinerSignets(l); chargerMarges(l); }
   if (fam && !l.resume && (l.resumeRecherche || 0) < 2 && !l.toIdentify) {
     chercherResume(l).then(async (r) => { await updateDoc(doc(db, "books", l.id), r); if (!r.resume) { const z = document.getElementById("resume"); if (z) z.innerHTML = ""; } }).catch(() => { const z = document.getElementById("resume"); if (z) z.innerHTML = ""; });
   }
@@ -358,6 +524,28 @@ async function chargerAvis(l) {
     z.querySelector("#fa").onsubmit = async (e) => { e.preventDefault(); const f = e.target; await setDoc(doc(db, "books", l.id, "reviews", S.profil.uid), { nom: S.profil.nom, etoiles: et, texte: f.texte.value.trim(), prive: f.prive.checked, majLe: serverTimestamp() }); toast("Avis enregistré."); if (S.mesNotes) S.mesNotes[l.id] = et; chargerAvis(l); };
   };
   dessin();
+}
+// ---------- signets et notes en marge ----------
+const lectEnCours = new Set();
+function dessinerSignets(l) {
+  const z = document.getElementById("signets"); if (!z) return;
+  const famille = S.membres.filter((m) => m.role !== "proche");
+  const manquants = famille.filter((m) => !S.lectures[m.uid] && !lectEnCours.has(m.uid));
+  manquants.forEach((m) => { lectEnCours.add(m.uid); chargerLectures(m.uid).finally(() => lectEnCours.delete(m.uid)); });
+  const lecteurs = famille.filter((m) => (S.lectures[m.uid] || {})[l.id] === "en_cours");
+  z.innerHTML = lecteurs.length ? lecteurs.map((m) => `<span class="ligne"><span class="signet" style="background:${esc(couleurDe(m))}" aria-hidden="true"></span>${m.uid === S.profil.uid ? "Vous le lisez" : esc(m.nom) + " le lit"} en ce moment</span>`).join("")
+    : `<span class="doux">${manquants.length ? "…" : "Personne ne le lit en ce moment"}</span>`;
+}
+async function chargerMarges(l) {
+  const z = document.getElementById("marges"), f = document.getElementById("fmarge"); if (!z) return;
+  let notes = [];
+  try { const qs = await getDocs(collection(db, "books", l.id, "notes")); notes = qs.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (a.le?.seconds || 0) - (b.le?.seconds || 0)); }
+  catch (e) { z.textContent = "Notes indisponibles (" + e.code + ")."; return; }
+  const zz = document.getElementById("marges"); if (!zz) return;
+  zz.innerHTML = notes.length ? notes.map((n) => { const m = S.membres.find((x) => x.uid === n.uid); return `<div class="marge" style="border-left-color:${esc(couleurDe(m || { uid: n.uid }))}"><span>${esc(n.texte)}</span><span class="qui">— ${esc(n.nom)}${n.le ? ", " + esc(dateFr(n.le)) : ""}${n.uid === S.profil.uid || estAdmin() ? ` · <button class="btn lien" style="min-height:32px;font-size:14px;padding:0" data-supmarge="${n.id}">effacer</button>` : ""}</span></div>`; }).join("") : `<span style="font-style:italic">Aucune note pour l'instant.</span>`;
+  zz.className = "petit"; zz.style.cssText = "display:flex;flex-direction:column;gap:12px";
+  zz.querySelectorAll("[data-supmarge]").forEach((b) => (b.onclick = async () => { b.disabled = true; await deleteDoc(doc(db, "books", l.id, "notes", b.dataset.supmarge)); chargerMarges(l); }));
+  if (f) f.onsubmit = async (e) => { e.preventDefault(); const t = f.t.value.trim(); if (!t) return; f.querySelector("button").disabled = true; try { await addDoc(collection(db, "books", l.id, "notes"), { uid: S.profil.uid, nom: S.profil.nom, texte: t, le: serverTimestamp() }); f.t.value = ""; toast("Note ajoutée."); } catch (x) { toast("Non enregistré : " + x.message); } f.querySelector("button").disabled = false; chargerMarges(l); };
 }
 function formulairePret(l) {
   const autres = S.membres.filter((m) => m.uid !== S.profil.uid).sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
@@ -482,7 +670,7 @@ async function choisirCouverture(l, zone) {
 // ---------- résumés ----------
 function blocResume(l) {
   const long = l.resume.length > 420;
-  return `<details class="carte" ${long ? "" : "open"} style="gap:6px"><summary style="cursor:pointer;font-weight:700;color:#24402f;min-height:24px">Résumé${long ? ` <span class="mini doux" style="font-weight:400">· ${esc(l.resume.slice(0, 140).replace(/\s+\S*$/, ""))}…</span>` : ""}</summary><div style="font-size:15px;line-height:1.5;white-space:pre-line;text-align:justify">${esc(l.resume)}</div>${l.resumeSource ? `<div class="mini doux">Source : ${esc(l.resumeSource)}</div>` : ""}</details>`;
+  return `<div style="display:flex;flex-direction:column;gap:6px"><p class="resume lettrine">${esc(long ? coupeResume(l.resume, 420) : l.resume)}</p>${long ? `<details><summary class="btn lien" style="display:inline-flex;cursor:pointer;min-height:36px">Lire la suite</summary><p class="resume" style="margin-top:6px">${esc(l.resume.slice(coupeResume(l.resume, 420).replace(/…$/, "").length).trim())}</p></details>` : ""}${l.resumeSource ? `<div class="mini doux" style="font-style:italic">Source : ${esc(l.resumeSource)}</div>` : ""}</div>`;
 }
 function texteBrut(h) { const d = document.createElement("div"); d.innerHTML = String(h || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n"); return d.textContent.replace(/\n{3,}/g, "\n\n").trim(); }
 function coupeResume(t, n = 1500) { if (t.length <= n) return t; const c = t.slice(0, n); const i = Math.max(c.lastIndexOf(". "), c.lastIndexOf(".\n")); return (i > n * 0.6 ? c.slice(0, i + 1) : c.replace(/\s+\S*$/, "") + "…"); }
@@ -578,6 +766,7 @@ function vuePlan() {
   <div class="contenu" style="padding-top:0"><p class="doux" style="margin:0">Touchez une étagère pour voir ses livres. Le chiffre sous chaque étagère indique le nombre de livres.</p>
   ${meuble(S.porte, S.etagere)}
   ${estFamille() && aRanger ? `<a class="btn pointille" href="#/ranger?p=${S.porte}&e=${S.etagere}">${aRanger} livre${aRanger > 1 ? "s" : ""} à ranger · Ranger cette étagère</a>` : ""}
+  ${estFamille() ? `<a class="btn plein" href="#/serie?p=${S.porte}&e=${S.etagere}">Ranger en série en scannant</a>` : ""}
   <section class="carte"><div class="ligne ecart"><h2>Porte ${esc(S.porte)} · étagère ${S.etagere}</h2><span class="petit doux">${ici.length} livre${ici.length > 1 ? "s" : ""}</span></div>
   ${ici.length ? ici.map((l) => `<a class="rang" href="#/livre/${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}</span></div><span class="mini doux">${l.pret ? "Prêté" : ""}</span></a>`).join("") : `<div class="doux petit">Aucun livre rangé ici pour l'instant.</div>`}
   </section></div>`;
@@ -598,13 +787,14 @@ function vueRanger(r) {
   $app.innerHTML = `<header class="entete"><div class="surtitre">Ranger une étagère</div><h1>Porte ${esc(S.porte)} · étagère ${S.etagere}</h1></header>
   <div class="contenu" style="padding-top:0">
   <p class="doux" style="margin:0">1. Choisissez l'étagère. 2. Touchez chaque livre qui s'y trouve.</p>
+  ${livreSeul ? "" : `<a class="btn plein" href="#/serie?p=${S.porte}&e=${S.etagere}">Plus rapide : scanner les livres de cette étagère</a>`}
   ${meuble(S.porte, S.etagere)}
   ${livreSeul ? `<div class="carte"><b>Où ranger « ${esc(candidats[0] ? candidats[0].title : "")} » ?</b><div class="petit doux">Choisissez l'étagère ci-dessus, puis validez.</div><button class="btn plein" id="ok1">Ranger ici (${esc(S.porte)}-${S.etagere})</button><a class="btn lien" href="#/livre/${esc(livreSeul)}">Annuler</a></div>`
     : `<section class="carte"><div class="ligne ecart"><h2>Déjà sur cette étagère</h2><span class="petit doux">${ici.length}</span></div>
       ${ici.length ? ici.map((l) => `<div class="rang"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}</span></div><button class="btn" style="min-height:40px" data-retirer="${l.id}">Retirer</button></div>`).join("") : `<div class="doux petit">Rien pour l'instant.</div>`}</section>
     <section class="carte"><div class="ligne ecart"><h2>À ranger</h2><span class="petit doux">${total} restant${total > 1 ? "s" : ""}</span></div>
       <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="rq" type="search" placeholder="Titre, auteur, couleur de tranche…" aria-label="Filtrer les livres à ranger" value="${esc(S.rangerQ)}"></label>
-      ${candidats.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="font-weight:700;color:#24402f">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("")}
+      ${candidats.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="font-weight:700;color:#8e2a23">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("")}
       ${candidats.length > 80 ? `<div class="mini doux">${candidats.length - 80} autres : affinez la recherche.</div>` : ""}
       ${!candidats.length ? `<div class="doux petit">${total ? "Aucun livre ne correspond." : "Tous les livres sont rangés. Bravo !"}</div>` : ""}</section>`}
   </div>`;
@@ -620,7 +810,7 @@ function vueRanger(r) {
 // ---------- scanner ----------
 let lecteur = null;
 async function arreterScan() { if (lecteur) { try { await lecteur.stop(); } catch { /* déjà arrêté */ } try { lecteur.clear(); } catch { /* rien */ } lecteur = null; } }
-window.addEventListener("hashchange", () => { if (route().v !== "scan") arreterScan(); });
+window.addEventListener("hashchange", () => { arreterScan(); });
 function vueScan() {
   nav("scan");
   $app.innerHTML = `<header class="entete"><div class="surtitre">Code-barres</div><h1>Scanner un livre</h1>
@@ -651,6 +841,12 @@ async function chercherIsbn(brut) {
   const isbn = String(brut).replace(/[^0-9Xx]/g, "");
   if (isbn.length !== 10 && isbn.length !== 13) return toast("Un ISBN compte 10 ou 13 chiffres.");
   document.getElementById("res").innerHTML = `<div class="carte doux">Recherche du livre…</div>`;
+  const info = await infoIsbn(isbn);
+  if (!document.getElementById("res")) return;
+  if (!info.title) { document.getElementById("res").innerHTML = `<div class="carte"><b>Livre non trouvé dans les catalogues en ligne.</b><div class="petit doux">Utilisez la saisie à la main ci-dessous.</div></div>`; return; }
+  afficherRes(info);
+}
+async function infoIsbn(isbn) {
   let info = { isbn, title: "", author: "", year: null, couverture: null };
   try {
     const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${isbn}`); const j = await r.json();
@@ -661,8 +857,7 @@ async function chercherIsbn(brut) {
     try { const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`); const j = await r.json(); const v = j["ISBN:" + isbn]; if (v) { info.title = v.title; const a = (v.authors || [])[0]; if (a) { const p = a.name.split(" "); info.author = p.length > 1 ? p.slice(-1)[0] + ", " + p.slice(0, -1).join(" ") : a.name; } info.year = (v.publish_date || "").match(/\d{4}/)?.[0] || null; } } catch { /* rien */ }
   }
   info.couverture = `https://covers.openlibrary.org/b/isbn/${isbn}-M.jpg?default=false`;
-  if (!info.title) { document.getElementById("res").innerHTML = `<div class="carte"><b>Livre non trouvé dans les catalogues en ligne.</b><div class="petit doux">Utilisez la saisie à la main ci-dessous.</div></div>`; return; }
-  afficherRes(info);
+  return info;
 }
 function trouverExistant(info) {
   const t = norm(info.title), a = norm(nomCourt(info.author));
@@ -763,6 +958,7 @@ function vueMoi() {
   <div class="contenu" style="padding-top:0">${corps}
     <a class="btn pointille" href="#/scan">+ Ajouter un livre (scan ou saisie)</a>
     <div style="border-top:1px solid #d8ccb4;padding-top:14px;display:flex;flex-direction:column;gap:8px"><div class="mini surtitre">Réglages</div>
+    <div class="ligne" style="flex-wrap:wrap;gap:10px"><span style="font-style:italic">Mon signet</span>${SIGNETS.map(([c, n]) => `<button type="button" data-sig="${c}" aria-label="Signet ${n}" aria-pressed="${maCouleur() === c}" style="width:44px;height:44px;border:0;background:none;padding:0;display:flex;align-items:flex-start;justify-content:center;cursor:pointer;${maCouleur() === c ? "outline:2px solid #2b2420;outline-offset:-2px" : ""}"><span class="signet" style="background:${c};width:16px;height:36px"></span></button>`).join("")}</div>
     <a class="btn plein" href="#/lectures">Cocher mes lectures et noter en série</a>
     <a class="btn" href="#/stats">Statistiques de la bibliothèque</a>
     <div class="grille2"><a class="btn" href="#/admin">${estAdmin() ? "Administration" : "Inviter un proche"}</a><button class="btn" id="dec">Se déconnecter</button></div></div></div>`;
@@ -770,6 +966,7 @@ function vueMoi() {
   $app.querySelectorAll("[data-ong]").forEach((b) => (b.onclick = () => { S.ongletMoi = b.dataset.ong; vueMoi(); }));
   $app.querySelectorAll("[data-env]").forEach((b) => (b.onclick = async () => { await deleteDoc(doc(db, "users", S.profil.uid, "wishes", b.dataset.env)); await chargerLectures(S.profil.uid); }));
   const fe = document.getElementById("fe"); if (fe) fe.onsubmit = async (e) => { e.preventDefault(); await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: fe.titre.value.trim(), auteur: fe.auteur.value.trim(), isbn: null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); };
+  $app.querySelectorAll("[data-sig]").forEach((b) => (b.onclick = async () => { try { await updateDoc(doc(db, "users", S.profil.uid), { signet: b.dataset.sig }); S.profil.signet = b.dataset.sig; toast("Signet choisi."); } catch (e) { toast("Non enregistré : " + e.message); } }));
   document.getElementById("dec").onclick = () => signOut(auth);
 }
 
@@ -878,13 +1075,13 @@ function dessinerLectures() {
   const tous = [...S.livres.values()].filter((l) => !l.toIdentify).sort(triLivres);
   const liste = tous.filter((l) => (!q || norm(l.title + " " + l.author).includes(q)) && (f === "Tous" || (f === "Lus" ? lect[l.id] === "lu" : lect[l.id] !== "lu")));
   const nbLus = tous.filter((l) => lect[l.id] === "lu").length;
-  const etoiles = (id) => [1, 2, 3, 4, 5].map((n) => `<button type="button" data-note="${id}" data-n="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}" aria-pressed="${(notes[id] || 0) >= n}" style="background:none;border:0;padding:0;width:30px;min-height:44px;font-size:22px;color:#9a6b3a;cursor:pointer">${(notes[id] || 0) >= n ? "★" : "☆"}</button>`).join("");
+  const etoiles = (id) => [1, 2, 3, 4, 5].map((n) => `<button type="button" data-note="${id}" data-n="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}" aria-pressed="${(notes[id] || 0) >= n}" style="background:none;border:0;padding:0;width:30px;min-height:44px;font-size:22px;color:#8e2a23;cursor:pointer">${(notes[id] || 0) >= n ? "★" : "☆"}</button>`).join("");
   $app.innerHTML = `<header class="entete"><div class="surtitre">Mes lectures · ${esc(S.profil.nom)}</div><h1>Cocher et noter</h1>
     <div class="petit doux">Cochez les livres lus et touchez les étoiles : tout s'enregistre aussitôt. Donner une note coche aussi « Lu ». Toucher à nouveau la même étoile retire la note.</div>
     <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="lq" type="search" placeholder="Titre ou auteur" aria-label="Filtrer" value="${esc(S.lectQ || "")}"></label>
     <div class="ligne ecart"><div class="puces">${["Tous", "Non lus", "Lus"].map((x) => `<button class="puce ${x === f ? "on" : ""}" data-lf="${x}">${x}</button>`).join("")}</div><span class="petit doux" id="compteLus">${nbLus} lu${nbLus > 1 ? "s" : ""} / ${tous.length}</span></div></header>
   <div class="contenu" style="padding-top:0;gap:0">${liste.map((l) => `<div class="rang" style="cursor:default;gap:8px;padding:6px 0">
-      <label style="display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;flex:none;cursor:pointer"><input type="checkbox" data-lu="${l.id}" ${lect[l.id] === "lu" ? "checked" : ""} aria-label="Lu : ${esc(l.title)}" style="width:24px;height:24px;accent-color:#24402f"></label>
+      <label style="display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;flex:none;cursor:pointer"><input type="checkbox" data-lu="${l.id}" ${lect[l.id] === "lu" ? "checked" : ""} aria-label="Lu : ${esc(l.title)}" style="width:24px;height:24px;accent-color:#8e2a23"></label>
       <div class="info"><a href="#/livre/${l.id}" style="color:#2b2420"><b style="font-size:14px">${esc(l.title)}</b></a><span class="mini doux">${esc(nomAuteur(l.author))}</span></div>
       <div style="display:flex;flex:none">${etoiles(l.id)}</div></div>`).join("") || '<div class="doux petit">Aucun livre.</div>'}</div>`;
   const lq = document.getElementById("lq");
@@ -930,10 +1127,10 @@ function barres(items, opts = {}) {
   const max = Math.max(1, ...items.map((x) => x.n));
   return `<div style="display:flex;flex-direction:column;gap:6px">${items.map((x) => `<div style="display:grid;grid-template-columns:${opts.large || "minmax(0,1.3fr)"} minmax(0,2fr) 38px;gap:8px;align-items:center;font-size:14px">
     <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.label)}">${x.lien ? `<a href="${esc(x.lien)}">${esc(x.label)}</a>` : esc(x.label)}</span>
-    <span style="background:#e9dfca;border-radius:4px;height:16px;overflow:hidden"><span style="display:block;height:100%;width:${Math.max(2, Math.round((x.n / max) * 100))}%;background:${esc(x.couleur || "#24402f")};border-radius:4px${x.couleur && /^#f/i.test(x.couleur) ? ";box-shadow:inset 0 0 0 1px #c4b597" : ""}"></span></span>
+    <span style="background:#e9dfca;border-radius:4px;height:16px;overflow:hidden"><span style="display:block;height:100%;width:${Math.max(2, Math.round((x.n / max) * 100))}%;background:${esc(x.couleur || "#8e2a23")};border-radius:4px${x.couleur && /^#f/i.test(x.couleur) ? ";box-shadow:inset 0 0 0 1px #c4b597" : ""}"></span></span>
     <span style="text-align:right;font-weight:700">${x.n}</span></div>`).join("")}</div>`;
 }
-const chiffre = (n, l, sous = "") => `<div class="carte" style="gap:2px;padding:12px 14px"><div style="font-family:'Libre Baskerville',serif;font-size:26px;color:#24402f;font-weight:700">${n}</div><div class="petit" style="font-weight:600">${l}</div>${sous ? `<div class="mini doux">${sous}</div>` : ""}</div>`;
+const chiffre = (n, l, sous = "") => `<div class="carte" style="gap:2px;padding:12px 14px"><div style="font-family:'EB Garamond',serif;font-size:26px;color:#8e2a23;font-weight:700">${n}</div><div class="petit" style="font-weight:600">${l}</div>${sous ? `<div class="mini doux">${sous}</div>` : ""}</div>`;
 const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
 async function vueStats() {
   nav("moi");
