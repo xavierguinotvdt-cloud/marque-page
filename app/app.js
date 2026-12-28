@@ -263,8 +263,8 @@ async function vueLivre(r) {
         <label class="btn plein" style="cursor:pointer">Importer une image (ordinateur ou téléphone)<input type="file" accept="image/*" id="ficCouv" class="cache"></label>
         <form class="ligne" id="urlCouv"><input class="saisie" name="u" type="url" placeholder="Ou collez l'adresse d'une image" aria-label="Adresse de l'image"><button class="btn" type="submit">OK</button></form>
         <div class="mini doux">Pour copier l'adresse d'une image trouvée sur internet : clic droit (ou appui long sur téléphone) sur l'image, puis « Copier l'adresse de l'image ».</div>
-        <div class="grille2"><button class="btn" type="button" id="cherchCouv">${l.couverture ? "Autre couverture auto." : "Recherche automatique"}</button>${l.couverture ? `<button class="btn" type="button" id="retCouv">Retirer la couverture</button>` : ""}</div>
-        <div id="etatCouv" class="mini doux"></div>
+        <div class="grille2"><button class="btn" type="button" id="cherchCouv">Voir les couvertures possibles</button>${l.couverture ? `<button class="btn" type="button" id="retCouv">Retirer la couverture</button>` : ""}</div>
+        <div id="etatCouv" class="mini doux"></div><div id="choixCouv" style="display:flex;flex-direction:column;gap:10px"></div>
       </div></details>` : ""}
     <section class="carte" style="flex-direction:row;align-items:center"><div style="flex:1"><div class="mini surtitre">Où le trouver</div><div style="font-weight:700;margin-top:2px">${esc(placeLongue(l))}</div></div>${fam ? `<a href="#/ranger?livre=${l.id}" style="font-weight:600">${l.place ? "Déplacer" : "Ranger"} →</a>` : `<a href="#/plan" style="font-weight:600">Plan →</a>`}</section>
     <div id="actions" style="display:flex;flex-direction:column;gap:10px"></div>
@@ -309,7 +309,7 @@ async function vueLivre(r) {
     toast("Fiche enregistrée.");
   };
   const cc = document.getElementById("cherchCouv");
-  if (cc) cc.onclick = async () => { cc.disabled = true; cc.textContent = "Recherche…"; let r = null; try { r = await chercherCouverture(l, !!l.couverture); } catch (e) { toast("Les catalogues en ligne ne répondent pas : " + e.message); cc.disabled = false; cc.textContent = "Recherche automatique"; return; } if (r) { await updateDoc(doc(db, "books", l.id), { ...r, couvertureRetiree: false }); toast("Couverture ajoutée."); } else { toast("Aucune couverture trouvée automatiquement : importez-la ou collez son adresse."); cc.disabled = false; cc.textContent = "Recherche automatique"; } };
+  if (cc) cc.onclick = () => choisirCouverture(l, document.getElementById("choixCouv"));
   const det = document.getElementById("detCouv"); if (det) det.ontoggle = () => { S.couvOuvert = det.open ? l.id : null; };
   const fc = document.getElementById("ficCouv");
   if (fc) fc.onchange = async () => {
@@ -395,38 +395,83 @@ async function lireJson(url) {
   }
   throw new Error("service saturé");
 }
-// Renvoie { couverture, ... } si trouvée, null si les catalogues ne connaissent pas ce livre ; lève une erreur si les catalogues ne répondent pas.
-async function chercherCouverture(l, autre = false) {
+// ISBN-13 (978…) → ISBN-10, pour les images d'Amazon
+function isbn10(i13) {
+  const d = String(i13 || "").replace(/[^0-9X]/gi, "");
+  if (d.length === 10) return d.toUpperCase();
+  if (d.length !== 13 || !d.startsWith("978")) return null;
+  const c = d.slice(3, 12); let s = 0; for (let k = 0; k < 9; k++) s += (10 - k) * Number(c[k]);
+  const r = (11 - (s % 11)) % 11; return c + (r === 10 ? "X" : String(r));
+}
+// Vérifie qu'une adresse donne bien une image de couverture (et pas un pixel vide)
+function imageValable(u, delai = 7000) {
+  return new Promise((res) => { const i = new Image(); let fini = false; const fin = (v) => { if (!fini) { fini = true; res(v); } };
+    i.onload = () => fin(i.naturalWidth > 40 && i.naturalHeight > 60); i.onerror = () => fin(false); setTimeout(() => fin(false), delai); i.referrerPolicy = "no-referrer"; i.src = u; });
+}
+// Rassemble les couvertures possibles d'un livre, dans plusieurs sources.
+// strict : titre ET auteur doivent correspondre (recherche en série) ; sinon, le titre suffit (choix à la main).
+async function candidatsCouverture(l, strict = true) {
   const titre = String(l.title).replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim(), nom = nomCourt(l.author);
   const avecAuteur = nom && !norm(nom).startsWith("collectif") && !norm(nom).startsWith("anonyme");
-  const deja = autre ? l.couverture : null;
-  let reponses = 0, panne = null;
-  // 1. Google Livres (les espaces de la requête deviennent %20 ; un « + » encodé fausserait la recherche)
+  const okAuteur = (liste) => !avecAuteur || auteurProche(l.author, liste) || !strict;
+  const c = [], isbns = new Set(l.isbn ? [l.isbn] : []); let reponses = 0, panne = null;
+  const ajoute = (url, source, extra = {}) => { if (url && !c.some((x) => x.url === url)) c.push({ url, source, ...extra }); };
+  // 1. Google Livres
   for (const q of [`intitle:${titre}` + (avecAuteur ? ` inauthor:${nom}` : ""), `${titre} ${avecAuteur ? nom : ""}`.trim()]) {
     try {
-      const j = await lireJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=10&printType=books`);
-      reponses++;
-      const cands = (j.items || []).map((i) => i.volumeInfo).filter((v) => v && v.imageLinks && titreProche(v.title, titre) && (!avecAuteur || auteurProche(l.author, v.authors)));
-      cands.sort((a, b) => (b.language === "fr") - (a.language === "fr"));
-      for (const v of cands) {
-        const img = httpsImg(v.imageLinks.thumbnail || v.imageLinks.smallThumbnail);
-        if (img && img !== deja) { const ids = v.industryIdentifiers || []; const isbn = ids.find((x) => x.type === "ISBN_13") || ids.find((x) => x.type === "ISBN_10"); return { couverture: img, ...(isbn && !l.isbn ? { isbn: isbn.identifier } : {}), couvertureSource: "Google Livres", couvRecherche: 2 }; }
+      const j = await lireJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=20&printType=books`); reponses++;
+      const vols = (j.items || []).map((i) => i.volumeInfo).filter((v) => v && titreProche(v.title, titre) && okAuteur(v.authors));
+      vols.sort((a, b) => (b.language === "fr") - (a.language === "fr"));
+      for (const v of vols) {
+        const ids = v.industryIdentifiers || []; const i13 = (ids.find((x) => x.type === "ISBN_13") || ids.find((x) => x.type === "ISBN_10") || {}).identifier;
+        if (i13) isbns.add(i13);
+        if (v.imageLinks) ajoute(httpsImg(v.imageLinks.thumbnail || v.imageLinks.smallThumbnail), "Google Livres" + (v.publisher ? " · " + v.publisher : "") + (v.publishedDate ? " · " + v.publishedDate.slice(0, 4) : ""), { isbn: i13 });
       }
     } catch (e) { panne = e; }
   }
-  // 2. Open Library
+  // 2. Open Library (toutes éditions)
   try {
-    const j = await lireJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(titre)}${avecAuteur ? "&author=" + encodeURIComponent(nom) : ""}&limit=10&fields=title,author_name,cover_i,language`);
-    reponses++;
-    const cands = (j.docs || []).filter((d) => d.cover_i && titreProche(d.title, titre) && (!avecAuteur || auteurProche(l.author, d.author_name)));
-    cands.sort((a, b) => ((b.language || []).includes("fre")) - ((a.language || []).includes("fre")));
-    for (const d of cands) { const img = `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`; if (img !== deja) return { couverture: img, couvertureSource: "Open Library", couvRecherche: 2 }; }
+    const j = await lireJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(titre)}${avecAuteur && strict ? "&author=" + encodeURIComponent(nom) : ""}&limit=10&fields=title,author_name,cover_i,isbn,language`); reponses++;
+    const docs = (j.docs || []).filter((d) => titreProche(d.title, titre) && okAuteur(d.author_name));
+    docs.sort((a, b) => ((b.language || []).includes("fre")) - ((a.language || []).includes("fre")));
+    for (const d of docs) { if (d.cover_i) ajoute(`https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`, "Open Library"); (d.isbn || []).slice(0, 6).forEach((x) => isbns.add(x)); }
+  } catch (e) { panne = e; }
+  // 3. Couvertures par ISBN : Open Library et Amazon (éditions françaises souvent présentes)
+  for (const x of [...isbns].slice(0, 8)) {
+    const d10 = isbn10(x);
+    if (d10) ajoute(`https://images-na.ssl-images-amazon.com/images/P/${d10}.08.LZZZZZZZ.jpg`, "Amazon · ISBN " + x, { isbn: x });
+    ajoute(`https://covers.openlibrary.org/b/isbn/${x}-M.jpg?default=false`, "Open Library · ISBN " + x, { isbn: x });
+  }
+  // 4. Wikipédia (classiques, œuvres connues)
+  try {
+    const j = await lireJson(`https://fr.wikipedia.org/w/api.php?action=query&format=json&origin=*&prop=pageimages&piprop=thumbnail&pithumbsize=400&redirects=1&titles=${encodeURIComponent(titre)}`); reponses++;
+    for (const pg of Object.values((j.query && j.query.pages) || {})) if (pg.thumbnail) ajoute(pg.thumbnail.source, "Wikipédia");
   } catch (e) { panne = e; }
   if (!reponses) throw panne || new Error("aucune réponse");
+  return c;
+}
+async function chercherCouverture(l, autre = false) {
+  const c = await candidatsCouverture(l, true);
+  for (const x of c) {
+    if (autre && x.url === l.couverture) continue;
+    if (await imageValable(x.url)) return { couverture: x.url, couvertureSource: x.source, ...(x.isbn && !l.isbn ? { isbn: x.isbn } : {}), couvRecherche: 3 };
+  }
   return null;
 }
+async function choisirCouverture(l, zone) {
+  zone.innerHTML = '<div class="doux petit">Recherche dans Google Livres, Open Library, Amazon et Wikipédia…</div>';
+  let c;
+  try { c = await candidatsCouverture(l, false); } catch (e) { zone.innerHTML = `<div class="erreur">Les catalogues en ligne ne répondent pas (${esc(e.message)}).</div>`; return; }
+  const ok = []; await Promise.all(c.slice(0, 30).map(async (x) => { if (await imageValable(x.url)) ok.push(x); }));
+  ok.sort((a, b) => c.indexOf(a) - c.indexOf(b));
+  const google = `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(`${l.title} ${nomAuteur(l.author)} couverture livre`)}`;
+  zone.innerHTML = (ok.length ? `<div class="petit doux">Touchez la bonne couverture (${ok.length} trouvée${ok.length > 1 ? "s" : ""}) :</div><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:10px">${ok.map((x, k) => `<button type="button" data-choix="${k}" style="border:1px solid #d8ccb4;border-radius:6px;background:#fff;padding:4px;cursor:pointer;display:flex;flex-direction:column;gap:4px;align-items:center"><img src="${esc(x.url)}" alt="" referrerpolicy="no-referrer" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:3px"><span style="font-size:10px;color:#5e5348;line-height:1.2">${esc(x.source)}</span></button>`).join("")}</div>`
+    : `<div class="petit doux">Aucune couverture trouvée dans les catalogues en ligne.</div>`)
+    + `<a class="btn" href="${esc(google)}" target="_blank" rel="noopener">Chercher sur Google Images ↗</a><div class="mini doux">Sur Google Images : ouvrez l'image, clic droit (ou appui long) → « Copier l'adresse de l'image », puis collez-la dans le champ ci-dessus. Ou enregistrez l'image et importez-la.</div>`;
+  zone.querySelectorAll("[data-choix]").forEach((b) => (b.onclick = async () => { const x = ok[Number(b.dataset.choix)]; await updateDoc(doc(db, "books", l.id), { couverture: x.url, couvertureSource: x.source, couvertureRetiree: false, ...(x.isbn && !l.isbn ? { isbn: x.isbn } : {}) }); toast("Couverture enregistrée."); }));
+}
 let couvEnCours = false;
-const sansCouverture = () => [...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureRetiree && l.couvRecherche !== 2);
+const sansCouverture = () => [...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureRetiree && l.couvRecherche !== 3);
 async function toutesCouvertures() {
   if (couvEnCours) { couvEnCours = false; return; }
   const liste = sansCouverture();
@@ -439,7 +484,7 @@ async function toutesCouvertures() {
     i++;
     try {
       const r = await chercherCouverture(l);
-      if (r) { await updateDoc(doc(db, "books", l.id), r); ok++; } else { await updateDoc(doc(db, "books", l.id), { couvRecherche: 2 }); rien++; }
+      if (r) { await updateDoc(doc(db, "books", l.id), r); ok++; } else { await updateDoc(doc(db, "books", l.id), { couvRecherche: 3 }); rien++; }
     } catch (e) { pannes++; derniere = e.message; if (pannes >= 8 && !ok && !rien) { S.couvMsg = `Les catalogues en ligne ne répondent pas (${derniere}). Réessayez plus tard.`; break; } }
     etat();
     await new Promise((res) => setTimeout(res, 400));
@@ -670,7 +715,7 @@ async function vueAdmin() {
     <section class="carte"><h2>Membres</h2>${S.membres.sort((a, b) => a.nom.localeCompare(b.nom, "fr")).map((m) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(m.nom)}</b><span class="mini doux">${esc(m.email)} · ${m.role === "proche" ? "proche" : m.role === "admin" ? "administrateur" : "famille"}</span></div>${admin && m.uid !== S.profil.uid ? `<button class="btn danger" style="min-height:40px" data-suppr="${m.uid}">Retirer</button>` : ""}</div>`).join("")}</section>
     <section class="carte" id="invits"><h2>Invitations en attente</h2><div class="doux petit">Chargement…</div></section>
     ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
-    <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore (Google Livres, puis Open Library), à partir du titre et de l'auteur. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
+    <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore, à partir du titre et de l'auteur : Google Livres, Open Library, Amazon (par ISBN) et Wikipédia. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
     <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
   </div>`;
   const fi = document.getElementById("fi");
