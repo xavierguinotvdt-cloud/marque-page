@@ -20,7 +20,7 @@ export const APP_URL = "https://xavierguinotvdt-cloud.github.io/marque-page/";
 export const PLAN = {
   piece: "Salon",
   meuble: "Bibliothèque vitrée",
-  portes: { A: 5, B: 4, C: 4, D: 4 }
+  portes: { A: 4, B: 4, C: 4, D: 4 }
 };
 
 // Délai avant le rappel de retour d'un livre prêté (en jours).
