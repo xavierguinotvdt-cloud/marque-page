@@ -25,7 +25,6 @@ const $nav = document.getElementById("nav");
 // ---------- outils ----------
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
-const nomAuteur = (a) => { const s = String(a || ""); const i = s.indexOf(","); return i > 0 ? (s.slice(i + 1).trim() + " " + s.slice(0, i).trim()) : s; };
 const nomCourt = (a) => { const s = String(a || ""); const i = s.indexOf(","); return i > 0 ? s.slice(0, i).trim() : s; };
 const dateFr = (t) => { if (!t) return ""; const d = t.toDate ? t.toDate() : typeof t.seconds === "number" ? new Date(t.seconds * 1000) : new Date(t); if (isNaN(d)) return ""; return d.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" }); };
 const encre = (hex) => { if (!hex || hex.length < 7) return "#2b2420"; const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? "#2b2420" : "#f5efe2"; };
@@ -83,7 +82,7 @@ function sessionStorageGet(k) { try { return JSON.parse(sessionStorage.getItem(k
 function sessionStorageSet(k, v) { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* rien */ } }
 
 function ecouter() {
-  S.unsub.push(onSnapshot(collection(db, "books"), (qs) => { S.livres.clear(); qs.forEach((d) => S.livres.set(d.id, { id: d.id, ...d.data() })); rendre(); }, erreurLecture));
+  S.unsub.push(onSnapshot(collection(db, "books"), (qs) => { S.versionLivres = (S.versionLivres || 0) + 1; S.livres.clear(); qs.forEach((d) => S.livres.set(d.id, { id: d.id, ...d.data() })); rendre(); }, erreurLecture));
   S.unsub.push(onSnapshot(collection(db, "users"), (qs) => { S.membres = qs.docs.map((d) => ({ uid: d.id, ...d.data() })); rendre(); }, erreurLecture));
   const qd = estFamille() ? query(collection(db, "requests"), where("statut", "==", "en_attente")) : query(collection(db, "requests"), where("uid", "==", S.profil.uid));
   S.unsub.push(onSnapshot(qd, (qs) => { S.demandes = qs.docs.map((d) => ({ id: d.id, ...d.data() })); rendre(); }, erreurLecture));
@@ -105,13 +104,29 @@ function rendre() {
   if (!S.profil) return;
   if (r.v === "serie" && document.getElementById("serieRoot") && !S.tourne) return majSerie();
   if (r.v === "scan" && lecteur && !S.tourne) return;
+  // Une mise à jour des données ne doit jamais effacer ce que l'on est en train d'écrire.
+  if (!S.tourne && champActif()) { S.renduDiffere = true; return; }
+  const garde = S.tourne ? null : capturerSaisies();
   const vues = { sommaire: vueSommaire, cherche: vueCherche, auteurs: vueAuteurs, serie: vueSerie, catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
   const f = vues[r.v] || vueCatalogue;
   if (r.v !== "admin") S.dernierVue = r.v;
   if (!estFamille() && ["scan", "ranger", "serie", "admin", "impression", "stats", "lectures"].includes(r.v)) return vueCatalogue(r);
   f(r);
   if (S.tourne) { S.tourne = false; $app.classList.remove("tourne"); void $app.offsetWidth; $app.classList.add("tourne"); }
+  if (garde && garde.size) { restaurerSaisies(garde); setTimeout(() => restaurerSaisies(garde), 600); }
 }
+const estChamp = (a) => a && (a.tagName === "TEXTAREA" || a.tagName === "SELECT" || (a.tagName === "INPUT" && !["checkbox", "radio", "file", "button", "submit"].includes(a.type)));
+function champActif() { const a = document.activeElement; return !!(a && $app.contains(a) && estChamp(a)); }
+const cleChamp = (el) => (el.closest("form") ? el.closest("form").id || "" : "") + "#" + (el.id || el.name || "");
+function capturerSaisies() {
+  const m = new Map();
+  $app.querySelectorAll("input,textarea,select").forEach((el) => { if (estChamp(el) && (el.id || el.name) && el.value !== el.defaultValue && !(el.tagName === "SELECT")) m.set(cleChamp(el), el.value); });
+  return m;
+}
+function restaurerSaisies(m) {
+  $app.querySelectorAll("input,textarea").forEach((el) => { const k = cleChamp(el); if (m.has(k) && el.value === el.defaultValue && document.activeElement !== el) el.value = m.get(k); });
+}
+$app.addEventListener("focusout", () => setTimeout(() => { if (S.renduDiffere && !champActif()) { S.renduDiffere = false; rendre(); } }, 250));
 
 // ---------- connexion ----------
 function vueConnexion() {
@@ -210,13 +225,89 @@ async function enregistrerCouvImportee(l, data) {
   await updateDoc(doc(db, "books", l.id), { couverture: "fs", couvV: v, couvertureSource: "Importée", couvertureRetiree: false });
 }
 
+// ---------- auteurs : une personne par auteur, variantes regroupées ----------
+const capit = (w) => w ? w[0].toUpperCase() + w.slice(1) : w;
+let connusCache = { v: -1, set: new Set() };
+function surnomsConnus() {
+  if (connusCache.v === S.versionLivres) return connusCache.set;
+  const set = new Set();
+  for (const l of S.livres.values()) {
+    const a = String(l.author || "").trim();
+    if (!a || /[;&/]| et /i.test(a)) continue;
+    const t = a.split(",").map((x) => x.trim()).filter(Boolean);
+    if (t.length === 2 && !/\s/.test(t[0]) && t[0].length > 1) set.add(norm(t[0]));
+    else if (t.length === 1 && !/\s/.test(t[0]) && !/-/.test(t[0])) set.add(norm(t[0]));
+  }
+  connusCache = { v: S.versionLivres, set }; return set;
+}
+function personneSimple(t, connus) {
+  t = t.trim().replace(/[.…]+$/, "");
+  const ini = t.match(/^([^\s,]+?)-([A-Za-zÀ-ÿ])\.?$/);
+  if (ini && connus.has(norm(ini[1]))) return { nom: ini[1], prenom: ini[2].toUpperCase() + "." };
+  const w = t.split(/\s+/);
+  if (w.length > 1 && connus.has(norm(w[w.length - 1])) && !connus.has(norm(w[0]))) return { nom: w[w.length - 1], prenom: w.slice(0, -1).join(" ") };
+  if (w.length > 1 && connus.has(norm(w[0]))) return { nom: w[0], prenom: w.slice(1).join(" ") };
+  return { nom: t, prenom: "" };
+}
+function personnes(a) {
+  let s = String(a || "").trim().replace(/^[,\s]+|[,\s]+$/g, "");
+  if (!s) return [];
+  const connus = surnomsConnus();
+  if (/^(collectif|anonyme)\b/i.test(s)) return [{ nom: capit(s.split(/[\s(]/)[0].toLowerCase()), prenom: "" }];
+  if (/\(collectif/i.test(s)) return s.replace(/\(.*?\)/g, "").split(",").map((x) => x.trim().replace(/[.…]+$/, "")).filter(Boolean).map((x) => ({ nom: x, prenom: "" }));
+  s = s.replace(/\((?:dir|ill|éd|ed|trad)\.?[^)]*\)/gi, "").replace(/\bet al\.?/gi, "").replace(/\s+/g, " ");
+  const out = [];
+  for (const part of s.split(/\s*(?:;|&|\/|\bet\b)\s*/i)) {
+    const t = part.split(",").map((x) => x.trim()).filter(Boolean);
+    if (!t.length) continue;
+    const connu = (x) => { const w = x.split(/\s+/); return connus.has(norm(w[0])) || connus.has(norm(w[w.length - 1])); };
+    if (t.length === 1) out.push(personneSimple(t[0], connus));
+    else if (t.length === 2 && !(connu(t[1]) && /\s/.test(t[1])) && !(connus.has(norm(t[0])) && connus.has(norm(t[1])) && !connus.has(norm(t[0] + " " + t[1])))) out.push({ nom: t[0], prenom: t[1] });
+    else for (let i = 0; i < t.length; i++) {
+      const x = t[i], y = t[i + 1];
+      if (/\s/.test(x) || (connus.has(norm(x)) && (!y || connu(y)))) out.push(personneSimple(x, connus));
+      else if (y && !/\s/.test(y) && !connus.has(norm(y))) { out.push({ nom: x, prenom: y }); i++; }
+      else out.push({ nom: x, prenom: "" });
+    }
+  }
+  return out.filter((p) => p.nom);
+}
+const prenomCompatible = (a, b) => { const x = norm(a).replace(/\s/g, ""), y = norm(b).replace(/\s/g, ""); return !x || !y || x.startsWith(y) || y.startsWith(x); };
+const affPersonne = (p) => (p.prenom ? p.prenom + " " : "") + p.nom;
+const fmtPersonne = (p) => p.prenom ? `${p.nom}, ${p.prenom}` : p.nom;
+function canonique(p) { const k = norm(p.nom); const c = indexAuteurs().find((x) => x.id.split("|")[0] === k && prenomCompatible(x.prenom, p.prenom)); return c ? { nom: c.nom, prenom: c.prenom } : p; }
+function nomAuteur(a) { return personnes(a).map((p) => affPersonne(canonique(p))).join(" et "); }
+function nomsCourts(a) { return personnes(a).map((p) => canonique(p).nom).join(" · "); }
+let indexCache = { v: -1, liste: [] };
+function indexAuteurs() {
+  if (indexCache.v === S.versionLivres) return indexCache.liste;
+  const groupes = new Map();
+  for (const l of S.livres.values()) {
+    if (l.toIdentify) continue;
+    const vus = new Set();
+    for (const p of personnes(l.author)) {
+      const k = norm(p.nom); if (!k) continue;
+      const g = groupes.get(k) || []; groupes.set(k, g);
+      let c = g.find((x) => prenomCompatible(x.prenom, p.prenom));
+      if (!c) { c = { id: k + "|" + g.length, nom: p.nom, prenom: p.prenom, livres: new Set(), formes: new Map() }; g.push(c); }
+      if (norm(p.prenom).length > norm(c.prenom).length) c.prenom = p.prenom;
+      if (/[A-Z]/.test(p.nom[0] || "") && !/[A-Z]/.test(c.nom[0] || "")) c.nom = p.nom;
+      if (!vus.has(c.id)) { c.livres.add(l.id); vus.add(c.id); }
+      const f = String(l.author).trim(); c.formes.set(f, (c.formes.get(f) || 0) + 1);
+    }
+  }
+  const liste = [...groupes.values()].flat().sort((a, b) => norm(a.nom).localeCompare(norm(b.nom), "fr") || norm(a.prenom).localeCompare(norm(b.prenom), "fr"));
+  indexCache = { v: S.versionLivres, liste }; return liste;
+}
+function auteurDeLivre(l, c) { return personnes(l.author).some((p) => norm(p.nom) === c.id.split("|")[0] && prenomCompatible(p.prenom, c.prenom)); }
+
 // ---------- sommaire (accueil) ----------
 const romain = ["I.", "II.", "III.", "IV.", "V.", "VI.", "VII."];
 const echeanceMs = (p) => p && p.echeance ? (p.echeance.toMillis ? p.echeance.toMillis() : p.echeance.seconds * 1000) : 0;
 function vueSommaire() {
   nav("sommaire");
   const fam = estFamille(), L = [...S.livres.values()], moi = S.profil.uid;
-  const auteurs = new Set(L.filter((l) => l.author).map((l) => norm(l.author))).size;
+  const auteurs = indexAuteurs().length;
   const pretes = L.filter((l) => l.pret);
   const chap = fam
     ? [["#/catalogue", "Tous nos livres", L.length], ["#/auteurs", "Index des auteurs", auteurs], ["#/plan", "Plan et rangement", "›"], ["#/prets", "Les prêts en cours", pretes.length || "›"], ["#/moi", "Mes lectures", "›"], ["#/stats", "Statistiques", "›"]]
@@ -239,15 +330,20 @@ function vueSommaire() {
     <div class="ornement" aria-hidden="true"><span>···</span></div>
     <form class="ligne" id="fq"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q2" type="search" placeholder="Chercher dans l'index…" aria-label="On l'a déjà ? Chercher un titre ou un auteur" autocomplete="off"></label>${fam ? `<a class="rond" href="#/scan" id="scanv" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</form>
   </header>
-  <div class="contenu" style="padding-top:4px">
+  <div class="contenu" style="padding-top:4px" id="somRes" hidden></div>
+  <div class="contenu" style="padding-top:4px" id="somCorps">
     <div class="surtitre" style="text-align:center">Sommaire</div>
     <nav class="toc" aria-label="Sommaire">${chap.map(([h, t, d], i) => `<a href="${h}"><span class="n">${romain[i]}</span><span>${esc(t)}</span><span class="pts"></span><span class="d">${esc(d)}</span></a>`).join("")}</nav>
     <section class="carte aujourdhui"><div class="surtitre">Aujourd'hui</div>${rappels.length ? rappels.join("") : `<div class="doux" style="font-style:italic">Rien à signaler. Bonne lecture !</div>`}</section>
     <div class="folio">— i —</div>
   </div>`;
   const q2 = document.getElementById("q2");
-  q2.oninput = () => { S.q2 = q2.value; aller("#/cherche"); };
-  document.getElementById("fq").onsubmit = (e) => { e.preventDefault(); S.q2 = q2.value; aller("#/cherche"); };
+  const zr = document.getElementById("somRes"), zc = document.getElementById("somCorps");
+  const montrer = () => { const vide = !norm(S.q2 || ""); zr.hidden = vide; zc.hidden = !vide; if (!vide) majCherche(zr); };
+  if (S.tourne) S.q2Som = false;
+  q2.value = S.q2Som ? S.q2 || "" : ""; if (!S.q2Som) S.q2 = ""; montrer();
+  q2.oninput = () => { S.q2 = q2.value; S.q2Som = true; montrer(); };
+  document.getElementById("fq").onsubmit = (e) => { e.preventDefault(); q2.blur(); };
   const sv = document.getElementById("scanv"); if (sv) sv.onclick = () => { S.scanMode = "verifier"; S.scanRes = null; };
 }
 
@@ -256,45 +352,74 @@ function chercherLivres(q) {
   const mots = norm(q).split(" ").filter(Boolean); if (!mots.length) return [];
   return [...S.livres.values()].filter((l) => { const h = norm(l.title + " " + l.author); return mots.every((m) => h.includes(m)); }).sort(triLivres);
 }
+function corpsCherche(q) {
+  const fam = estFamille(), res = chercherLivres(q);
+  const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
+  if (!norm(q)) return `<div class="doux" style="font-style:italic;text-align:center;padding:20px 0">Tapez un titre ou un auteur : la réponse s'affiche aussitôt.</div>`;
+  if (res.length) return `<div class="reponse"><h1>Oui, on l'a.</h1><div class="doux">${res.length} livre${res.length > 1 ? "s répondent" : " répond"} à « ${esc(q.trim())} »</div></div>
+    <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
+    ${fam ? `<div class="carte"><div style="font-style:italic">Ce n'est pas celui que vous cherchez ?</div><button class="btn" data-env="1">Ajouter « ${esc(q.trim())} » à mes envies</button></div>` : ""}`;
+  return `<div class="reponse"><h1>Pas chez nous.</h1><div class="doux">Aucun livre ne répond à « ${esc(q.trim())} »</div></div>${fam ? `<button class="btn plein" data-env="1">Ajouter « ${esc(q.trim())} » à mes envies</button>` : ""}`;
+}
+function majCherche(z) {
+  if (!z) return; const q = S.q2 || ""; z.innerHTML = corpsCherche(q);
+  const env = z.querySelector("[data-env]");
+  if (env) env.onclick = async () => { env.disabled = true; await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: q.trim(), auteur: "", isbn: null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); toast("Ajouté à vos envies."); };
+}
 function vueCherche() {
   nav("cherche");
-  const fam = estFamille(), q = S.q2 || "", res = chercherLivres(q);
-  const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
-  let corps;
-  if (!norm(q)) corps = `<div class="doux" style="font-style:italic;text-align:center;padding:20px 0">Tapez un titre ou un auteur : la réponse s'affiche aussitôt.</div>`;
-  else if (res.length) corps = `<div class="reponse"><h1>Oui, on l'a.</h1><div class="doux">${res.length} livre${res.length > 1 ? "s répondent" : " répond"} à « ${esc(q.trim())} »</div></div>
-    <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
-    ${fam ? `<div class="carte"><div style="font-style:italic">Ce n'est pas celui que vous cherchez ?</div><button class="btn" id="env">Ajouter « ${esc(q.trim())} » à mes envies</button></div>` : ""}`;
-  else corps = `<div class="reponse"><h1>Pas chez nous.</h1><div class="doux">Aucun livre ne répond à « ${esc(q.trim())} »</div></div>${fam ? `<button class="btn plein" id="env">Ajouter « ${esc(q.trim())} » à mes envies</button>` : ""}`;
+  const fam = estFamille(), q = S.q2 || "";
   $app.innerHTML = `<div class="contenu" style="padding-top:8px">
     <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>On l'a ?</span></div>
     <div class="ligne"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q2" type="search" placeholder="Titre ou auteur" aria-label="Chercher un titre ou un auteur" autocomplete="off" value="${esc(q)}"></label>${fam ? `<a class="rond" href="#/scan" id="scanv" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</div>
-    ${corps}</div>`;
+    <div id="resCh" style="display:flex;flex-direction:column;gap:16px"></div></div>`;
+  const z = document.getElementById("resCh"); majCherche(z);
   const q2 = document.getElementById("q2");
-  q2.focus(); q2.setSelectionRange(q.length, q.length);
-  q2.oninput = () => { S.q2 = q2.value; const pos = q2.selectionStart; vueCherche(); const n = document.getElementById("q2"); n.setSelectionRange(pos, pos); };
-  const env = document.getElementById("env");
-  if (env) env.onclick = async () => { env.disabled = true; await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: q.trim(), auteur: "", isbn: null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); toast("Ajouté à vos envies."); };
+  q2.oninput = () => { S.q2 = q2.value; majCherche(z); };
   const sv = document.getElementById("scanv"); if (sv) sv.onclick = () => { S.scanMode = "verifier"; S.scanRes = null; };
 }
 
 // ---------- index des auteurs ----------
 function vueAuteurs() {
   nav("auteurs");
-  const parAuteur = new Map();
-  for (const l of S.livres.values()) { if (!l.author || l.toIdentify) continue; const k = l.author.trim(); parAuteur.set(k, (parAuteur.get(k) || 0) + 1); }
-  const liste = [...parAuteur.entries()].sort((a, b) => norm(a[0]).localeCompare(norm(b[0]), "fr"));
-  const groupes = new Map();
-  liste.forEach(([a, n]) => { const c = norm(a)[0] || "#"; const L = /[a-z]/.test(c) ? c.toUpperCase() : "#"; if (!groupes.has(L)) groupes.set(L, []); groupes.get(L).push([a, n]); });
+  const fam = estFamille(), liste = indexAuteurs(), groupes = new Map();
+  liste.forEach((c) => { const x = norm(c.nom)[0] || "#"; const L = /[a-z]/.test(x) ? x.toUpperCase() : "#"; if (!groupes.has(L)) groupes.set(L, []); groupes.get(L).push(c); });
   const lettres = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("");
   $app.innerHTML = `<div class="contenu" style="padding-top:8px;padding-right:60px">
     <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>Chapitre II</span></div>
     <h1>Index des auteurs</h1>
-    <div class="index">${[...groupes.entries()].map(([L, items]) => `<div id="L-${L}"><div class="index-lettre">${L}</div>${items.map(([a, n]) => { const i = a.indexOf(","); const nom = i > 0 ? a.slice(0, i) : a, reste = i > 0 ? a.slice(i) : ""; return `<a href="#/catalogue?auteur=${encodeURIComponent(a)}"><span><span class="nom">${esc(nom)}</span>${esc(reste)}</span><span class="toc pts" style="flex:1;border-bottom:1.5px dotted #a8956e;transform:translateY(-6px)"></span><span class="doux" style="font-size:17px">${n}</span></a>`; }).join("")}</div>`).join("") || `<div class="doux">Aucun auteur pour l'instant.</div>`}</div>
+    ${fam ? `<div class="mini doux" style="font-style:italic">Un nom mal écrit ? Touchez « corriger » à côté de l'auteur.</div>` : ""}
+    <div class="index">${[...groupes.entries()].map(([L, items]) => `<div id="L-${L}"><div class="index-lettre">${L}</div>${items.map((c) => `<div class="ligne" style="gap:6px;align-items:baseline"><a href="#/catalogue?auteur=${encodeURIComponent(c.id)}" style="flex:1;min-width:0"><span><span class="nom">${esc(c.nom)}</span>${c.prenom ? ", " + esc(c.prenom) : ""}</span><span style="flex:1;border-bottom:1.5px dotted #a8956e;transform:translateY(-6px);min-width:16px"></span><span class="doux" style="font-size:17px">${c.livres.size}</span></a>${fam ? `<button class="btn lien" style="min-height:40px;padding:0 0 0 4px;font-size:14px" data-corr="${esc(c.id)}" aria-label="Corriger ${esc(affPersonne(c))}">corriger</button>` : ""}</div><div id="corr-${esc(c.id.replace(/[^a-z0-9]/g, "_"))}"></div>`).join("")}</div>`).join("") || `<div class="doux">Aucun auteur pour l'instant.</div>`}</div>
   </div>
   <nav class="rail" aria-label="Aller à une lettre">${lettres.map((x) => `<button type="button" data-l="${x}" class="${groupes.has(x) ? "" : "vide"}" ${groupes.has(x) ? "" : 'disabled aria-hidden="true"'}>${x}</button>`).join("")}</nav>`;
   const doux = matchMedia("(prefers-reduced-motion: reduce)").matches;
   $app.querySelectorAll("[data-l]").forEach((b) => (b.onclick = () => { const z = document.getElementById("L-" + b.dataset.l); if (z) z.scrollIntoView({ behavior: doux ? "auto" : "smooth", block: "start" }); }));
+  $app.querySelectorAll("[data-corr]").forEach((b) => (b.onclick = () => corrigerAuteur(liste.find((c) => c.id === b.dataset.corr))));
+}
+function corrigerAuteur(c) {
+  if (!c) return;
+  const z = document.getElementById("corr-" + c.id.replace(/[^a-z0-9]/g, "_")); if (!z) return;
+  const formes = [...c.formes.entries()];
+  z.innerHTML = `<form class="carte" style="margin:6px 0 10px" id="fcorr"><div class="petit">Écrit ainsi dans ${c.livres.size} livre${c.livres.size > 1 ? "s" : ""} : ${formes.map(([f, n]) => `<i>${esc(f)}</i>${n > 1 ? ` (${n})` : ""}`).join(" · ")}</div>
+    <label class="champ">Nom correct (Nom, Prénom)<input class="saisie" name="n" value="${esc(fmtPersonne(c))}" autocomplete="off"></label>
+    <div class="mini doux">S'il s'agit en fait de deux auteurs, écrivez-les séparés par « et » : <i>Eliacheff, Caroline et Heinich, Nathalie</i>.</div>
+    <div class="grille2"><button class="btn plein" type="submit">Corriger</button><button class="btn" type="button" id="annCorr">Annuler</button></div></form>`;
+  const f = document.getElementById("fcorr");
+  document.getElementById("annCorr").onclick = () => (z.innerHTML = "");
+  f.n.focus();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const neuf = f.n.value.trim().replace(/\s+/g, " "); if (!neuf) return;
+    f.querySelector("button").disabled = true;
+    const plusieurs = /\s(et|&)\s|;/i.test(neuf); let n = 0;
+    for (const id of c.livres) {
+      const l = S.livres.get(id); if (!l) continue;
+      const ps = personnes(l.author);
+      const auteur = plusieurs || ps.length === 1 ? neuf : ps.map((p) => (norm(p.nom) === c.id.split("|")[0] && prenomCompatible(p.prenom, c.prenom) ? neuf : fmtPersonne(p))).join(" et ");
+      if (auteur !== l.author) { await updateDoc(doc(db, "books", id), { author: auteur }); n++; }
+    }
+    toast(n ? `${n} livre${n > 1 ? "s" : ""} corrigé${n > 1 ? "s" : ""}.` : "Rien à changer.");
+  };
 }
 
 // ---------- rangement en série (scan) ----------
@@ -355,7 +480,7 @@ async function traiterCodeSerie(brut) {
   if (l) {
     const deja = l.place && l.place.porte === p && l.place.etagere === e;
     if (!deja) await updateDoc(doc(db, "books", l.id), { place: { porte: p, etagere: e }, ...(l.isbn ? {} : { isbn }) });
-    x.etat = "ok"; x.html = `<i>${esc(l.title)}</i> <span class="doux">· ${esc(nomCourt(l.author))}${deja ? " · déjà ici" : l.place ? ` · venait de ${esc(l.place.porte)}-${esc(l.place.etagere)}` : ""}</span>`;
+    x.etat = "ok"; x.html = `<i>${esc(l.title)}</i> <span class="doux">· ${esc(nomsCourts(l.author))}${deja ? " · déjà ici" : l.place ? ` · venait de ${esc(l.place.porte)}-${esc(l.place.etagere)}` : ""}</span>`;
   } else if (info && info.title) { x.etat = "inc"; x.info = info; x.html = `<i>${esc(info.title)}</i> <span class="doux">n'est pas dans notre bibliothèque.</span>`; }
   else { x.etat = "inc"; x.html = `<span style="font-style:italic">Code ${esc(isbn)} inconnu : <a href="#/ranger?p=${p}&e=${e}">le choisir dans la liste</a></span>`; }
   majSerie();
@@ -367,38 +492,44 @@ function couverture(l, taille = "") {
   const img = l.couverture === "fs" ? `<img data-couv="${esc(l.id)}" data-v="${esc(l.couvV || 0)}" alt="" ${couvCache.has(l.id + ":" + (l.couvV || 0)) ? `src="${couvCache.get(l.id + ":" + (l.couvV || 0))}"` : 'style="opacity:0"'}>`
     : l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
   const lit = S.profil && (S.lectures[S.profil.uid] || {})[l.id] === "en_cours";
-  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${lit ? `<span class="ruban" style="background:${esc(maCouleur())}" title="Vous le lisez"></span>` : ""}${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomCourt(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
+  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${lit ? `<span class="ruban" style="background:${esc(maCouleur())}" title="Vous le lisez"></span>` : ""}${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomsCourts(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
 }
 function vueCatalogue(r) {
   nav("catalogue");
-  if (r && r.p && r.p.get("auteur") !== null) { S.q = r.p.get("auteur"); S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
+  if (r && r.p && r.p.get("auteur") !== null) { S.auteurSel = r.p.get("auteur"); S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
+  const cSel = S.auteurSel ? indexAuteurs().find((c) => c.id === S.auteurSel) : null; if (!cSel) S.auteurSel = null;
   const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer"] : ["Tous", "Disponibles"];
   if (!filtres.includes(S.filtre)) S.filtre = "Tous";
-  const q = norm(S.q);
   const tous = [...S.livres.values()];
-  const liste = tous.filter((l) => {
-    if (q && !norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q)) return false;
-    if (S.filtre === "Disponibles") return !l.pret;
-    if (S.filtre === "Prêtés") return !!l.pret;
-    if (S.filtre === "À ranger") return !l.place;
-    if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
-    return true;
-  }).sort(triLivres);
-  const vol = tous.reduce((s, l) => s + (Number(l.copies) || 1), 0);
+  const corps = () => {
+    const q = norm(S.q), cSel = S.auteurSel ? indexAuteurs().find((c) => c.id === S.auteurSel) : null;
+    const liste = tous.filter((l) => {
+      if (cSel && !auteurDeLivre(l, cSel)) return false;
+      if (q && !norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q)) return false;
+      if (S.filtre === "Disponibles") return !l.pret;
+      if (S.filtre === "Prêtés") return !!l.pret;
+      if (S.filtre === "À ranger") return !l.place;
+      if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
+      return true;
+    }).sort(triLivres);
+    const vol = tous.reduce((s, l) => s + (Number(l.copies) || 1), 0);
+    return `${cSel ? `<div class="ligne ecart carte" style="flex-direction:row;padding:8px 14px"><span>Livres de <i>${esc(affPersonne(cSel))}</i></span><button class="btn lien" style="min-height:36px;padding:0" id="sansAut">Tous les auteurs</button></div>` : ""}
+    <div class="ligne ecart petit"><div class="doux"><span style="color:#2b2420">${liste.length}</span> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q && !cSel ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px"><a href="#/auteurs">Index des auteurs</a><a href="#/plan">Plan</a></span></div>
+    ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
+      : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Notre bibliothèque est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Notre bibliothèque est vide pour l'instant."}</div>`}
+`;
+  };
   $app.innerHTML = `<header class="entete">
     <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>Chapitre I</span></div>
     <h1>Tous nos livres</h1>
-    <div class="ligne"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q" type="search" placeholder="Titre, auteur, couleur…" aria-label="Rechercher un livre" value="${esc(S.q)}"></label>${estFamille() ? `<a class="rond" href="#/scan" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</div>
+    <div class="ligne"><label class="recherche" style="flex:1">${svg(ico.loupe, 18, "#6e6257")}<input id="q" type="search" placeholder="Titre, auteur, couleur…" aria-label="Rechercher un livre" value="${esc(S.q)}" autocomplete="off"></label>${estFamille() ? `<a class="rond" href="#/scan" aria-label="Scanner un code-barres">${svg(ico.scan, 22)}</a>` : ""}</div>
     <div class="puces">${filtres.map((f) => `<button class="puce ${f === S.filtre ? "on" : ""}" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
   </header>
-  <div class="contenu" style="padding-top:0">
-    <div class="ligne ecart petit"><div class="doux"><span style="color:#2b2420">${liste.length}</span> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px"><a href="#/auteurs">Index des auteurs</a><a href="#/plan">Plan</a></span></div>
-    ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
-      : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Notre bibliothèque est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Notre bibliothèque est vide pour l'instant."}</div>`}
-  </div>`;
-  const qi = document.getElementById("q");
-  qi.oninput = () => { S.q = qi.value; const pos = qi.selectionStart; vueCatalogue(); const n = document.getElementById("q"); n.focus(); n.setSelectionRange(pos, pos); };
-  $app.querySelectorAll("[data-f]").forEach((b) => (b.onclick = () => { S.filtre = b.dataset.f; vueCatalogue(); }));
+  <div class="contenu" style="padding-top:0" id="resCat"></div>`;
+  const maj = () => { const z = document.getElementById("resCat"); if (!z) return; z.innerHTML = corps(); const sa = document.getElementById("sansAut"); if (sa) sa.onclick = () => { S.auteurSel = null; maj(); }; };
+  maj();
+  document.getElementById("q").oninput = (e) => { S.q = e.target.value; maj(); };
+  $app.querySelectorAll("[data-f]").forEach((b) => (b.onclick = () => { S.filtre = b.dataset.f; $app.querySelectorAll("[data-f]").forEach((x) => x.classList.toggle("on", x === b)); maj(); }));
 }
 
 // ---------- fiche livre ----------
@@ -794,9 +925,9 @@ function vueRanger(r) {
       ${ici.length ? ici.map((l) => `<div class="rang"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}</span></div><button class="btn" style="min-height:40px" data-retirer="${l.id}">Retirer</button></div>`).join("") : `<div class="doux petit">Rien pour l'instant.</div>`}</section>
     <section class="carte"><div class="ligne ecart"><h2>À ranger</h2><span class="petit doux">${total} restant${total > 1 ? "s" : ""}</span></div>
       <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="rq" type="search" placeholder="Titre, auteur, couleur de tranche…" aria-label="Filtrer les livres à ranger" value="${esc(S.rangerQ)}"></label>
-      ${candidats.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="font-weight:700;color:#8e2a23">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("")}
+      <div id="candR" style="display:flex;flex-direction:column;gap:8px">${candidats.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="font-weight:700;color:#8e2a23">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("")}
       ${candidats.length > 80 ? `<div class="mini doux">${candidats.length - 80} autres : affinez la recherche.</div>` : ""}
-      ${!candidats.length ? `<div class="doux petit">${total ? "Aucun livre ne correspond." : "Tous les livres sont rangés. Bravo !"}</div>` : ""}</section>`}
+      ${!candidats.length ? `<div class="doux petit">${total ? "Aucun livre ne correspond." : "Tous les livres sont rangés. Bravo !"}</div>` : ""}</div></section>`}
   </div>`;
   $app.querySelectorAll(".etagere").forEach((b) => (b.onclick = () => { S.porte = b.dataset.p; S.etagere = Number(b.dataset.e); vueRanger(livreSeul ? { p: new URLSearchParams("livre=" + livreSeul) } : { p: new URLSearchParams() }); }));
   const ok1 = document.getElementById("ok1");
@@ -804,7 +935,13 @@ function vueRanger(r) {
   $app.querySelectorAll("[data-placer]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "books", b.dataset.placer), { place: { porte: S.porte, etagere: S.etagere } }); }));
   $app.querySelectorAll("[data-retirer]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "books", b.dataset.retirer), { place: null }); }));
   const rq = document.getElementById("rq");
-  if (rq) rq.oninput = () => { S.rangerQ = rq.value; const pos = rq.selectionStart; vueRanger({ p: new URLSearchParams() }); const n = document.getElementById("rq"); n.focus(); n.setSelectionRange(pos, pos); };
+  if (rq) rq.oninput = () => {
+    S.rangerQ = rq.value; const q2 = norm(S.rangerQ);
+    const c = [...S.livres.values()].filter((l) => !l.place && (!q2 || norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q2))).sort(triLivres);
+    const z = document.getElementById("candR"); if (!z) return;
+    z.innerHTML = c.slice(0, 80).map((l) => `<button class="rang" data-placer="${l.id}"><div class="vignette" style="background:${esc(fond(l))}"></div><div class="info"><b>${esc(l.title)}</b><span class="mini doux">${esc(nomAuteur(l.author))}${l.colorName ? " · tranche " + esc(l.colorName.toLowerCase()) : ""}${l.photo ? " · photo " + esc(l.photo) : ""}</span></div><span style="color:#8e2a23">+ ${esc(S.porte)}-${S.etagere}</span></button>`).join("") + (c.length > 80 ? `<div class="mini doux">${c.length - 80} autres : affinez la recherche.</div>` : "") + (!c.length ? `<div class="doux petit">Aucun livre ne correspond.</div>` : "");
+    z.querySelectorAll("[data-placer]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "books", b.dataset.placer), { place: { porte: S.porte, etagere: S.etagere } }); }));
+  };
 }
 
 // ---------- scanner ----------
@@ -1069,26 +1206,32 @@ async function vueLectures() {
   if (route().v !== "lectures") return;
   dessinerLectures();
 }
-function dessinerLectures() {
+function dessinerLectures(listeSeule) {
   const moi = S.profil.uid, lect = S.lectures[moi] || {}, notes = S.mesNotes || {};
   const q = norm(S.lectQ || ""), f = S.lectF || "Tous";
   const tous = [...S.livres.values()].filter((l) => !l.toIdentify).sort(triLivres);
   const liste = tous.filter((l) => (!q || norm(l.title + " " + l.author).includes(q)) && (f === "Tous" || (f === "Lus" ? lect[l.id] === "lu" : lect[l.id] !== "lu")));
   const nbLus = tous.filter((l) => lect[l.id] === "lu").length;
   const etoiles = (id) => [1, 2, 3, 4, 5].map((n) => `<button type="button" data-note="${id}" data-n="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}" aria-pressed="${(notes[id] || 0) >= n}" style="background:none;border:0;padding:0;width:30px;min-height:44px;font-size:22px;color:#8e2a23;cursor:pointer">${(notes[id] || 0) >= n ? "★" : "☆"}</button>`).join("");
+  const zl = document.getElementById("listeLect");
+  if (listeSeule && zl) {
+    zl.innerHTML = `${liste.map((l) => `<div class="rang" style="cursor:default;gap:8px;padding:6px 0">
+      <label style="display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;flex:none;cursor:pointer"><input type="checkbox" data-lu="${l.id}" ${lect[l.id] === "lu" ? "checked" : ""} aria-label="Lu : ${esc(l.title)}" style="width:24px;height:24px;accent-color:#8e2a23"></label>
+      <div class="info"><a href="#/livre/${l.id}" style="color:#2b2420"><b style="font-size:14px">${esc(l.title)}</b></a><span class="mini doux">${esc(nomAuteur(l.author))}</span></div>
+      <div style="display:flex;flex:none">${etoiles(l.id)}</div></div>`).join("") || '<div class="doux petit">Aucun livre.</div>'}`;
+    zl.querySelectorAll("[data-lu]").forEach((c) => (c.onchange = () => marquerLu(c.dataset.lu, c.checked)));
+    zl.querySelectorAll("[data-note]").forEach((b) => (b.onclick = () => noter(b.dataset.note, Number(b.dataset.n))));
+    return;
+  }
   $app.innerHTML = `<header class="entete"><div class="surtitre">Mes lectures · ${esc(S.profil.nom)}</div><h1>Cocher et noter</h1>
     <div class="petit doux">Cochez les livres lus et touchez les étoiles : tout s'enregistre aussitôt. Donner une note coche aussi « Lu ». Toucher à nouveau la même étoile retire la note.</div>
     <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="lq" type="search" placeholder="Titre ou auteur" aria-label="Filtrer" value="${esc(S.lectQ || "")}"></label>
     <div class="ligne ecart"><div class="puces">${["Tous", "Non lus", "Lus"].map((x) => `<button class="puce ${x === f ? "on" : ""}" data-lf="${x}">${x}</button>`).join("")}</div><span class="petit doux" id="compteLus">${nbLus} lu${nbLus > 1 ? "s" : ""} / ${tous.length}</span></div></header>
-  <div class="contenu" style="padding-top:0;gap:0">${liste.map((l) => `<div class="rang" style="cursor:default;gap:8px;padding:6px 0">
-      <label style="display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;flex:none;cursor:pointer"><input type="checkbox" data-lu="${l.id}" ${lect[l.id] === "lu" ? "checked" : ""} aria-label="Lu : ${esc(l.title)}" style="width:24px;height:24px;accent-color:#8e2a23"></label>
-      <div class="info"><a href="#/livre/${l.id}" style="color:#2b2420"><b style="font-size:14px">${esc(l.title)}</b></a><span class="mini doux">${esc(nomAuteur(l.author))}</span></div>
-      <div style="display:flex;flex:none">${etoiles(l.id)}</div></div>`).join("") || '<div class="doux petit">Aucun livre.</div>'}</div>`;
+  <div class="contenu" style="padding-top:0;gap:0" id="listeLect"></div>`;
   const lq = document.getElementById("lq");
-  lq.oninput = () => { S.lectQ = lq.value; const pos = lq.selectionStart; dessinerLectures(); const n = document.getElementById("lq"); n.focus(); n.setSelectionRange(pos, pos); };
+  lq.oninput = () => { S.lectQ = lq.value; dessinerLectures(true); };
   $app.querySelectorAll("[data-lf]").forEach((b) => (b.onclick = () => { S.lectF = b.dataset.lf; dessinerLectures(); }));
-  $app.querySelectorAll("[data-lu]").forEach((c) => (c.onchange = () => marquerLu(c.dataset.lu, c.checked)));
-  $app.querySelectorAll("[data-note]").forEach((b) => (b.onclick = () => noter(b.dataset.note, Number(b.dataset.n))));
+  dessinerLectures(true);
 }
 async function marquerLu(id, lu) {
   const moi = S.profil.uid, l = S.livres.get(id); S.lectures[moi] = S.lectures[moi] || {};
@@ -1149,8 +1292,7 @@ async function vueStats() {
   const pretes = L.filter((l) => l.pret), maintenant = Date.now();
   const enRetard = pretes.filter((l) => l.pret.echeance && (l.pret.echeance.toMillis ? l.pret.echeance.toMillis() : l.pret.echeance.seconds * 1000) < maintenant);
   // auteurs
-  const parAuteur = new Map(); livres.forEach((l) => { const k = nomAuteur(l.author) || "Auteur inconnu"; parAuteur.set(k, (parAuteur.get(k) || 0) + 1); });
-  const auteurs = [...parAuteur.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "fr"));
+  const auteurs = indexAuteurs().map((c) => [affPersonne(c), c.livres.size]).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "fr"));
   const seuls = auteurs.filter(([, n]) => n === 1).length;
   // années
   const annees = livres.map((l) => parseInt(String(l.year || "").match(/\d{4}/)?.[0])).filter((y) => y > 1400 && y < 2100).sort((a, b) => a - b);
