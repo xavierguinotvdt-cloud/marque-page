@@ -267,9 +267,9 @@ async function vueLivre(r) {
     toast("Fiche enregistrée.");
   };
   const cc = document.getElementById("cherchCouv");
-  if (cc) cc.onclick = async () => { cc.disabled = true; cc.textContent = "Recherche…"; const r = await chercherCouverture(l, !!l.couverture); if (r) { await updateDoc(doc(db, "books", l.id), r); toast("Couverture ajoutée."); } else { toast("Aucune couverture trouvée pour ce titre."); cc.disabled = false; cc.textContent = "Chercher la couverture"; } };
+  if (cc) cc.onclick = async () => { cc.disabled = true; cc.textContent = "Recherche…"; let r = null; try { r = await chercherCouverture(l, !!l.couverture); } catch (e) { toast("Les catalogues en ligne ne répondent pas : " + e.message); cc.disabled = false; cc.textContent = "Chercher la couverture"; return; } if (r) { await updateDoc(doc(db, "books", l.id), { ...r, couvertureRetiree: false }); toast("Couverture ajoutée."); } else { toast("Aucune couverture trouvée pour ce titre."); cc.disabled = false; cc.textContent = "Chercher la couverture"; } };
   const rc = document.getElementById("retCouv");
-  if (rc) rc.onclick = async () => { await updateDoc(doc(db, "books", l.id), { couverture: null, couvertureSautee: true }); toast("Couverture retirée."); };
+  if (rc) rc.onclick = async () => { await updateDoc(doc(db, "books", l.id), { couverture: null, couvertureRetiree: true }); toast("Couverture retirée."); };
   const sp = document.getElementById("suppr");
   if (sp) sp.onclick = async () => { if (confirm(`Supprimer définitivement « ${l.title} » de notre bibliothèque ?`)) { await deleteDoc(doc(db, "books", l.id)); aller("#/catalogue"); } };
   chargerAvis(l);
@@ -327,55 +327,68 @@ async function demanderEmprunt(l) {
 const httpsImg = (u) => u ? u.replace(/^http:/, "https:").replace("&edge=curl", "") : null;
 function titreProche(a, b) { const x = norm(a), y = norm(b); if (!x || !y) return false; return x === y || x.startsWith(y) || y.startsWith(x) || (y.length > 6 && x.includes(y)); }
 function auteurProche(auteur, liste) { const nom = norm(nomCourt(auteur)); if (!nom || nom.startsWith("collectif")) return true; return norm((liste || []).join(" ")).includes(nom.split(" ").slice(-1)[0]); }
+async function lireJson(url) {
+  for (let essai = 0; essai < 3; essai++) {
+    const r = await fetch(url);
+    if (r.status === 429 || r.status >= 500) { await new Promise((res) => setTimeout(res, 1500 * (essai + 1))); continue; }
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r.json();
+  }
+  throw new Error("service saturé");
+}
+// Renvoie { couverture, ... } si trouvée, null si les catalogues ne connaissent pas ce livre ; lève une erreur si les catalogues ne répondent pas.
 async function chercherCouverture(l, autre = false) {
-  const titre = String(l.title).replace(/\s*\(.*?\)\s*/g, " ").trim(), nom = nomCourt(l.author);
+  const titre = String(l.title).replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim(), nom = nomCourt(l.author);
+  const avecAuteur = nom && !norm(nom).startsWith("collectif") && !norm(nom).startsWith("anonyme");
   const deja = autre ? l.couverture : null;
-  // 1. Google Livres
-  try {
-    const q = `intitle:${titre}` + (nom && !norm(nom).startsWith("collectif") ? `+inauthor:${nom}` : "");
-    const r = await fetch(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=10&printType=books`);
-    if (r.ok) {
-      const j = await r.json();
-      const cands = (j.items || []).map((i) => i.volumeInfo).filter((v) => v && v.imageLinks && titreProche(v.title, titre) && auteurProche(l.author, v.authors));
+  let reponses = 0, panne = null;
+  // 1. Google Livres (les espaces de la requête deviennent %20 ; un « + » encodé fausserait la recherche)
+  for (const q of [`intitle:${titre}` + (avecAuteur ? ` inauthor:${nom}` : ""), `${titre} ${avecAuteur ? nom : ""}`.trim()]) {
+    try {
+      const j = await lireJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=10&printType=books`);
+      reponses++;
+      const cands = (j.items || []).map((i) => i.volumeInfo).filter((v) => v && v.imageLinks && titreProche(v.title, titre) && (!avecAuteur || auteurProche(l.author, v.authors)));
       cands.sort((a, b) => (b.language === "fr") - (a.language === "fr"));
       for (const v of cands) {
         const img = httpsImg(v.imageLinks.thumbnail || v.imageLinks.smallThumbnail);
-        if (img && img !== deja) { const isbn = (v.industryIdentifiers || []).find((x) => x.type === "ISBN_13") || (v.industryIdentifiers || []).find((x) => x.type === "ISBN_10"); return { couverture: img, ...(isbn && !l.isbn ? { isbn: isbn.identifier } : {}), couvertureSource: "Google Livres" }; }
+        if (img && img !== deja) { const ids = v.industryIdentifiers || []; const isbn = ids.find((x) => x.type === "ISBN_13") || ids.find((x) => x.type === "ISBN_10"); return { couverture: img, ...(isbn && !l.isbn ? { isbn: isbn.identifier } : {}), couvertureSource: "Google Livres", couvRecherche: 2 }; }
       }
-    }
-  } catch { /* on tente Open Library */ }
+    } catch (e) { panne = e; }
+  }
   // 2. Open Library
   try {
-    const r = await fetch(`https://openlibrary.org/search.json?title=${encodeURIComponent(titre)}${nom && !norm(nom).startsWith("collectif") ? "&author=" + encodeURIComponent(nom) : ""}&limit=10&fields=title,author_name,cover_i,language`);
-    if (r.ok) {
-      const j = await r.json();
-      const cands = (j.docs || []).filter((d) => d.cover_i && titreProche(d.title, titre) && auteurProche(l.author, d.author_name));
-      cands.sort((a, b) => ((b.language || []).includes("fre")) - ((a.language || []).includes("fre")));
-      for (const d of cands) { const img = `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`; if (img !== deja) return { couverture: img, couvertureSource: "Open Library" }; }
-    }
-  } catch { /* rien */ }
+    const j = await lireJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(titre)}${avecAuteur ? "&author=" + encodeURIComponent(nom) : ""}&limit=10&fields=title,author_name,cover_i,language`);
+    reponses++;
+    const cands = (j.docs || []).filter((d) => d.cover_i && titreProche(d.title, titre) && (!avecAuteur || auteurProche(l.author, d.author_name)));
+    cands.sort((a, b) => ((b.language || []).includes("fre")) - ((a.language || []).includes("fre")));
+    for (const d of cands) { const img = `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg`; if (img !== deja) return { couverture: img, couvertureSource: "Open Library", couvRecherche: 2 }; }
+  } catch (e) { panne = e; }
+  if (!reponses) throw panne || new Error("aucune réponse");
   return null;
 }
 let couvEnCours = false;
+const sansCouverture = () => [...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureRetiree && l.couvRecherche !== 2);
 async function toutesCouvertures() {
   if (couvEnCours) { couvEnCours = false; return; }
-  const liste = [...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureSautee);
+  const liste = sansCouverture();
   const b = document.getElementById("couvs"); couvEnCours = true;
-  let ok = 0, rien = 0, i = 0;
-  const etat = () => { S.couvMsg = `${i} / ${liste.length} traités · ${ok} couvertures trouvées · ${rien} sans résultat`; const z = document.getElementById("couvEtat"); if (z) z.textContent = S.couvMsg; };
-  if (b) b.textContent = "Arrêter";
+  let ok = 0, rien = 0, pannes = 0, i = 0, derniere = "";
+  const etat = () => { S.couvMsg = `${i} / ${liste.length} traités · ${ok} couvertures trouvées · ${rien} sans résultat${pannes ? ` · ${pannes} sans réponse des catalogues (${derniere})` : ""}`; const z = document.getElementById("couvEtat"); if (z) z.textContent = S.couvMsg; };
+  if (b) b.textContent = "Arrêter la recherche";
   for (const l of liste) {
     if (!couvEnCours) break;
     i++;
-    const r = await chercherCouverture(l);
-    if (r) { await updateDoc(doc(db, "books", l.id), r); ok++; } else { await updateDoc(doc(db, "books", l.id), { couvertureSautee: true }); rien++; }
+    try {
+      const r = await chercherCouverture(l);
+      if (r) { await updateDoc(doc(db, "books", l.id), r); ok++; } else { await updateDoc(doc(db, "books", l.id), { couvRecherche: 2 }); rien++; }
+    } catch (e) { pannes++; derniere = e.message; if (pannes >= 8 && !ok && !rien) { S.couvMsg = `Les catalogues en ligne ne répondent pas (${derniere}). Réessayez plus tard.`; break; } }
     etat();
-    await new Promise((res) => setTimeout(res, 350));
+    await new Promise((res) => setTimeout(res, 400));
   }
   couvEnCours = false;
-  S.couvMsg = `Terminé : ${ok} couvertures trouvées, ${rien} livres sans résultat (ils gardent la couleur de leur tranche ; « Chercher la couverture » reste possible sur leur fiche).`;
+  if (ok || rien) S.couvMsg = `Terminé : ${ok} couvertures trouvées, ${rien} livres sans résultat${pannes ? `, ${pannes} à réessayer (pas de réponse)` : ""}. Les livres sans couverture gardent la couleur de leur tranche ; « Chercher la couverture » reste possible sur leur fiche.`;
   const z = document.getElementById("couvEtat"); if (z) z.textContent = S.couvMsg;
-  const bb = document.getElementById("couvs"); if (bb) bb.textContent = "Chercher les couvertures";
+  const bb = document.getElementById("couvs"); if (bb) bb.textContent = `Chercher les couvertures (${sansCouverture().length} livres)`;
 }
 
 // ---------- plan ----------
@@ -598,7 +611,7 @@ async function vueAdmin() {
     <section class="carte"><h2>Membres</h2>${S.membres.sort((a, b) => a.nom.localeCompare(b.nom, "fr")).map((m) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(m.nom)}</b><span class="mini doux">${esc(m.email)} · ${m.role === "proche" ? "proche" : m.role === "admin" ? "administrateur" : "famille"}</span></div>${admin && m.uid !== S.profil.uid ? `<button class="btn danger" style="min-height:40px" data-suppr="${m.uid}">Retirer</button>` : ""}</div>`).join("")}</section>
     <section class="carte" id="invits"><h2>Invitations en attente</h2><div class="doux petit">Chargement…</div></section>
     ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
-    <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore (Google Livres, puis Open Library), à partir du titre et de l'auteur. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${[...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureSautee).length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
+    <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore (Google Livres, puis Open Library), à partir du titre et de l'auteur. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
     <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
   </div>`;
   const fi = document.getElementById("fi");
