@@ -257,6 +257,7 @@ async function vueLivre(r) {
       <div style="display:flex;flex-direction:column;gap:6px;min-width:0"><h1 style="font-size:22px;line-height:1.2">${esc(l.title)}</h1><div style="font-weight:600">${esc(nomAuteur(l.author))}</div>
       <div class="petit doux">${l.year ? "Parution : " + esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}${l.isbn ? ` · ISBN ${esc(l.isbn)}` : ""}</div>
       ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div></div>
+    <section id="resume">${l.resume ? blocResume(l) : fam && !l.resumeRecherche && !l.toIdentify ? '<div class="mini doux">Recherche du résumé…</div>' : ""}</section>
     ${l.notes ? `<div class="petit doux">${esc(l.notes)}</div>` : ""}
     ${fam ? `<details class="carte" ${S.couvOuvert === l.id ? "open" : ""} id="detCouv"><summary style="font-weight:700;cursor:pointer;min-height:30px">Couverture</summary>
       <div style="display:flex;flex-direction:column;gap:10px">
@@ -276,6 +277,7 @@ async function vueLivre(r) {
         <label class="champ">Auteur (Nom, Prénom)<input class="saisie" name="author" value="${esc(l.author)}"></label>
         <div class="grille2"><label class="champ">Année<input class="saisie" name="year" value="${esc(l.year ?? "")}"></label><label class="champ">Exemplaires<input class="saisie" name="copies" type="number" min="1" value="${esc(l.copies || 1)}"></label></div>
         <label class="champ">ISBN<input class="saisie" name="isbn" value="${esc(l.isbn ?? "")}"></label>
+        <label class="champ">Résumé<textarea class="saisie" name="resume" style="min-height:140px">${esc(l.resume ?? "")}</textarea></label>
         <label class="champ">Observations<textarea class="saisie" name="notes">${esc(l.notes ?? "")}</textarea></label>
         <label class="ligne petit"><input type="checkbox" name="confirm" ${alerte.length ? "" : "checked"} style="width:20px;height:20px"> Informations vérifiées</label>
         <button class="btn plein" type="submit">Enregistrer</button>
@@ -305,7 +307,7 @@ async function vueLivre(r) {
   if (ed) ed.onsubmit = async (e) => {
     e.preventDefault();
     const ok = ed.confirm.checked;
-    await updateDoc(doc(db, "books", l.id), { title: ed.title.value.trim(), author: ed.author.value.trim(), year: ed.year.value.trim() || null, copies: Number(ed.copies.value) || 1, isbn: ed.isbn.value.replace(/[^0-9Xx]/g, "") || null, notes: ed.notes.value.trim() || null, ...(ok ? { confirmTitle: false, confirmYear: false, toIdentify: false } : {}) });
+    await updateDoc(doc(db, "books", l.id), { title: ed.title.value.trim(), author: ed.author.value.trim(), year: ed.year.value.trim() || null, copies: Number(ed.copies.value) || 1, isbn: ed.isbn.value.replace(/[^0-9Xx]/g, "") || null, notes: ed.notes.value.trim() || null, ...(ed.resume.value.trim() !== (l.resume || "") ? { resume: ed.resume.value.trim() || null, resumeSource: ed.resume.value.trim() ? "Saisi par " + S.profil.nom : null, resumeRecherche: 1 } : {}), ...(ok ? { confirmTitle: false, confirmYear: false, toIdentify: false } : {}) });
     toast("Fiche enregistrée.");
   };
   const cc = document.getElementById("cherchCouv");
@@ -332,6 +334,9 @@ async function vueLivre(r) {
   const sp = document.getElementById("suppr");
   if (sp) sp.onclick = async () => { if (confirm(`Supprimer définitivement « ${l.title} » de notre bibliothèque ?`)) { await deleteDoc(doc(db, "books", l.id)); aller("#/catalogue"); } };
   chargerAvis(l);
+  if (fam && !l.resume && !l.resumeRecherche && !l.toIdentify) {
+    chercherResume(l).then(async (r) => { await updateDoc(doc(db, "books", l.id), r); if (!r.resume) { const z = document.getElementById("resume"); if (z) z.innerHTML = ""; } }).catch(() => { const z = document.getElementById("resume"); if (z) z.innerHTML = ""; });
+  }
 }
 async function chargerAvis(l) {
   const fam = estFamille();
@@ -474,6 +479,57 @@ async function choisirCouverture(l, zone) {
     + `<a class="btn" href="${esc(google)}" target="_blank" rel="noopener">Chercher sur Google Images ↗</a><div class="mini doux">Sur Google Images : ouvrez l'image, clic droit (ou appui long) → « Copier l'adresse de l'image », puis collez-la dans le champ ci-dessus. Ou enregistrez l'image et importez-la.</div>`;
   zone.querySelectorAll("[data-choix]").forEach((b) => (b.onclick = async () => { const x = ok[Number(b.dataset.choix)]; await updateDoc(doc(db, "books", l.id), { couverture: x.url, couvertureSource: x.source, couvertureRetiree: false, ...(x.isbn && !l.isbn ? { isbn: x.isbn } : {}) }); toast("Couverture enregistrée."); }));
 }
+// ---------- résumés ----------
+function blocResume(l) {
+  const long = l.resume.length > 420;
+  return `<details class="carte" ${long ? "" : "open"} style="gap:6px"><summary style="cursor:pointer;font-weight:700;color:#24402f;min-height:24px">Résumé${long ? ` <span class="mini doux" style="font-weight:400">· ${esc(l.resume.slice(0, 140).replace(/\s+\S*$/, ""))}…</span>` : ""}</summary><div style="font-size:15px;line-height:1.5;white-space:pre-line;text-align:justify">${esc(l.resume)}</div>${l.resumeSource ? `<div class="mini doux">Source : ${esc(l.resumeSource)}</div>` : ""}</details>`;
+}
+function texteBrut(h) { const d = document.createElement("div"); d.innerHTML = String(h || "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/p>/gi, "\n"); return d.textContent.replace(/\n{3,}/g, "\n\n").trim(); }
+function coupeResume(t, n = 1500) { if (t.length <= n) return t; const c = t.slice(0, n); const i = Math.max(c.lastIndexOf(". "), c.lastIndexOf(".\n")); return (i > n * 0.6 ? c.slice(0, i + 1) : c.replace(/\s+\S*$/, "") + "…"); }
+async function chercherResume(l) {
+  const titre = String(l.title).replace(/\s*\(.*?\)\s*/g, " ").replace(/\s+/g, " ").trim(), nom = nomCourt(l.author);
+  const avecAuteur = nom && !norm(nom).startsWith("collectif") && !norm(nom).startsWith("anonyme");
+  let reponses = 0;
+  const requetes = [...(l.isbn ? [`isbn:${l.isbn}`] : []), `intitle:${titre}` + (avecAuteur ? ` inauthor:${nom}` : ""), `${titre} ${avecAuteur ? nom : ""}`.trim()];
+  for (const q of requetes) {
+    try {
+      const j = await lireJson(`https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(q)}&maxResults=20&printType=books`); reponses++;
+      const vols = (j.items || []).map((i) => i.volumeInfo).filter((v) => v && v.description && texteBrut(v.description).length > 80 && (q.startsWith("isbn:") || (titreProche(v.title, titre) && (!avecAuteur || auteurProche(l.author, v.authors)))));
+      vols.sort((a, b) => (b.language === "fr") - (a.language === "fr"));
+      if (vols.length) return { resume: coupeResume(texteBrut(vols[0].description)), resumeSource: "Google Livres", resumeRecherche: 1 };
+    } catch { /* source suivante */ }
+  }
+  try {
+    const j = await lireJson(`https://openlibrary.org/search.json?title=${encodeURIComponent(titre)}${avecAuteur ? "&author=" + encodeURIComponent(nom) : ""}&limit=5&fields=key,title,author_name`); reponses++;
+    for (const d of (j.docs || []).filter((d) => titreProche(d.title, titre)).slice(0, 3)) {
+      const w = await lireJson(`https://openlibrary.org${d.key}.json`);
+      const t = texteBrut(typeof w.description === "string" ? w.description : w.description && w.description.value);
+      if (t && t.length > 80) return { resume: coupeResume(t), resumeSource: "Open Library", resumeRecherche: 1 };
+    }
+  } catch { /* rien */ }
+  if (!reponses) throw new Error("aucune réponse des catalogues");
+  return { resumeRecherche: 1 };
+}
+let resEnCours = false;
+const sansResume = () => [...S.livres.values()].filter((l) => !l.resume && !l.toIdentify && !l.resumeRecherche);
+async function tousResumes() {
+  if (resEnCours) { resEnCours = false; return; }
+  const liste = sansResume(); resEnCours = true; let ok = 0, rien = 0, pannes = 0, i = 0;
+  const b = document.getElementById("resumes"); if (b) b.textContent = "Arrêter la recherche";
+  for (const l of liste) {
+    if (!resEnCours) break; i++;
+    try { const r = await chercherResume(l); await updateDoc(doc(db, "books", l.id), r); r.resume ? ok++ : rien++; }
+    catch (e) { pannes++; if (pannes >= 8 && !ok && !rien) { S.resMsg = "Les catalogues en ligne ne répondent pas. Réessayez plus tard."; break; } }
+    S.resMsg = `${i} / ${liste.length} traités · ${ok} résumés trouvés · ${rien} sans résultat${pannes ? ` · ${pannes} sans réponse` : ""}`;
+    const z = document.getElementById("resEtat"); if (z) z.textContent = S.resMsg;
+    await new Promise((res) => setTimeout(res, 400));
+  }
+  resEnCours = false;
+  if (ok || rien) S.resMsg = `Terminé : ${ok} résumés trouvés, ${rien} livres sans résumé en ligne (vous pouvez l'écrire dans « Modifier la fiche »).`;
+  const z = document.getElementById("resEtat"); if (z) z.textContent = S.resMsg;
+  const bb = document.getElementById("resumes"); if (bb) bb.textContent = `Ajouter les résumés (${sansResume().length} livres)`;
+}
+
 let couvEnCours = false;
 const sansCouverture = () => [...S.livres.values()].filter((l) => !l.couverture && !l.toIdentify && !l.couvertureRetiree && l.couvRecherche !== 3);
 async function toutesCouvertures() {
@@ -720,6 +776,7 @@ async function vueAdmin() {
     <section class="carte"><h2>Membres</h2>${S.membres.sort((a, b) => a.nom.localeCompare(b.nom, "fr")).map((m) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(m.nom)}</b><span class="mini doux">${esc(m.email)} · ${m.role === "proche" ? "proche" : m.role === "admin" ? "administrateur" : "famille"}</span></div>${admin && m.uid !== S.profil.uid ? `<button class="btn danger" style="min-height:40px" data-suppr="${m.uid}">Retirer</button>` : ""}</div>`).join("")}</section>
     <section class="carte" id="invits"><h2>Invitations en attente</h2><div class="doux petit">Chargement…</div></section>
     ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
+    <section class="carte"><h2>Résumés</h2><div class="petit doux">Ajoute un petit résumé à chaque livre qui n'en a pas (Google Livres, puis Open Library). Le résumé de la fiche d'un livre se cherche aussi tout seul quand on l'ouvre.</div><button class="btn plein" id="resumes">${resEnCours ? "Arrêter la recherche" : `Ajouter les résumés (${sansResume().length} livres)`}</button><div id="resEtat" class="petit doux">${esc(S.resMsg || "")}</div></section>
     <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore, à partir du titre et de l'auteur : Google Livres, Open Library, Amazon (par ISBN) et Wikipédia. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
     <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
   </div>`;
@@ -740,6 +797,7 @@ async function vueAdmin() {
   const fic = document.getElementById("fic"); if (fic) fic.onchange = () => importer(fic.files[0]);
   document.getElementById("csv").onclick = exporterCsv;
   document.getElementById("couvs").onclick = toutesCouvertures;
+  document.getElementById("resumes").onclick = tousResumes;
   if (premier || S.invitsHtml == null) chargerInvitations(); else document.getElementById("invits").innerHTML = S.invitsHtml, brancherInvits();
 }
 async function chargerInvitations() {
