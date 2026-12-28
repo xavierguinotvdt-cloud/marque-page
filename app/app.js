@@ -171,10 +171,45 @@ async function finirInscription(u, a) {
   history.replaceState(null, "", location.pathname + "#/catalogue");
 }
 
+// ---------- couvertures importées (stockées dans Firestore, chargées à la demande) ----------
+const couvCache = new Map();
+const couvAttente = new Map();
+async function chargerCouv(id, v) {
+  const k = id + ":" + v;
+  if (couvCache.has(k)) return couvCache.get(k);
+  if (!couvAttente.has(k)) couvAttente.set(k, getDoc(doc(db, "covers", id)).then((d) => { const u = d.exists() ? d.data().img : null; couvCache.set(k, u); return u; }).catch(() => null));
+  return couvAttente.get(k);
+}
+function hydraterCouvs() {
+  document.querySelectorAll("img[data-couv]:not([data-ok])").forEach((im) => {
+    im.dataset.ok = "1";
+    chargerCouv(im.dataset.couv, im.dataset.v).then((u) => { if (u) { im.src = u; im.style.opacity = 1; } else im.remove(); });
+  });
+}
+new MutationObserver(hydraterCouvs).observe(document.getElementById("app"), { childList: true, subtree: true });
+async function reduireImage(fichier) {
+  const url = URL.createObjectURL(fichier);
+  try {
+    const im = await new Promise((ok, ko) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => ko(new Error("Image illisible (formats acceptés : JPEG, PNG, WebP ; sur iPhone, une photo HEIC est convertie automatiquement par Safari).")); i.src = url; });
+    const h = Math.min(480, im.naturalHeight), w = Math.round(im.naturalWidth * h / im.naturalHeight);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    c.getContext("2d").drawImage(im, 0, 0, w, h);
+    let q = 0.82, data = c.toDataURL("image/jpeg", q);
+    while (data.length > 300000 && q > 0.4) { q -= 0.1; data = c.toDataURL("image/jpeg", q); }
+    return data;
+  } finally { URL.revokeObjectURL(url); }
+}
+async function enregistrerCouvImportee(l, data) {
+  await setDoc(doc(db, "covers", l.id), { img: data, par: S.profil.nom, le: serverTimestamp() });
+  const v = Date.now(); couvCache.set(l.id + ":" + v, data);
+  await updateDoc(doc(db, "books", l.id), { couverture: "fs", couvV: v, couvertureSource: "Importée", couvertureRetiree: false });
+}
+
 // ---------- catalogue ----------
 const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
 function couverture(l, taille = "") {
-  const img = l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
+  const img = l.couverture === "fs" ? `<img data-couv="${esc(l.id)}" data-v="${esc(l.couvV || 0)}" alt="" ${couvCache.has(l.id + ":" + (l.couvV || 0)) ? `src="${couvCache.get(l.id + ":" + (l.couvV || 0))}"` : 'style="opacity:0"'}>`
+    : l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
   return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomCourt(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
 }
 function vueCatalogue() {
@@ -223,6 +258,14 @@ async function vueLivre(r) {
       <div class="petit doux">${l.year ? "Parution : " + esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}${l.isbn ? ` · ISBN ${esc(l.isbn)}` : ""}</div>
       ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div></div>
     ${l.notes ? `<div class="petit doux">${esc(l.notes)}</div>` : ""}
+    ${fam ? `<details class="carte" ${S.couvOuvert === l.id ? "open" : ""} id="detCouv"><summary style="font-weight:700;cursor:pointer;min-height:30px">Couverture</summary>
+      <div style="display:flex;flex-direction:column;gap:10px">
+        <label class="btn plein" style="cursor:pointer">Importer une image (ordinateur ou téléphone)<input type="file" accept="image/*" id="ficCouv" class="cache"></label>
+        <form class="ligne" id="urlCouv"><input class="saisie" name="u" type="url" placeholder="Ou collez l'adresse d'une image" aria-label="Adresse de l'image"><button class="btn" type="submit">OK</button></form>
+        <div class="mini doux">Pour copier l'adresse d'une image trouvée sur internet : clic droit (ou appui long sur téléphone) sur l'image, puis « Copier l'adresse de l'image ».</div>
+        <div class="grille2"><button class="btn" type="button" id="cherchCouv">${l.couverture ? "Autre couverture auto." : "Recherche automatique"}</button>${l.couverture ? `<button class="btn" type="button" id="retCouv">Retirer la couverture</button>` : ""}</div>
+        <div id="etatCouv" class="mini doux"></div>
+      </div></details>` : ""}
     <section class="carte" style="flex-direction:row;align-items:center"><div style="flex:1"><div class="mini surtitre">Où le trouver</div><div style="font-weight:700;margin-top:2px">${esc(placeLongue(l))}</div></div>${fam ? `<a href="#/ranger?livre=${l.id}" style="font-weight:600">${l.place ? "Déplacer" : "Ranger"} →</a>` : `<a href="#/plan" style="font-weight:600">Plan →</a>`}</section>
     <div id="actions" style="display:flex;flex-direction:column;gap:10px"></div>
     ${fam ? `<div class="grille3" role="group" aria-label="Ma lecture">${[["lu", "Lu"], ["en_cours", "En cours"], ["a_lire", "À lire"]].map(([k, t]) => `<button class="btn ${statut === k ? "plein" : ""}" data-lect="${k}">${t}</button>`).join("")}</div>` : ""}
@@ -236,7 +279,6 @@ async function vueLivre(r) {
         <label class="champ">Observations<textarea class="saisie" name="notes">${esc(l.notes ?? "")}</textarea></label>
         <label class="ligne petit"><input type="checkbox" name="confirm" ${alerte.length ? "" : "checked"} style="width:20px;height:20px"> Informations vérifiées</label>
         <button class="btn plein" type="submit">Enregistrer</button>
-        <div class="grille2"><button class="btn" type="button" id="cherchCouv">${l.couverture ? "Autre couverture" : "Chercher la couverture"}</button>${l.couverture ? `<button class="btn" type="button" id="retCouv">Retirer la couverture</button>` : ""}</div>
         ${estAdmin() ? `<button class="btn danger" type="button" id="suppr">Supprimer ce livre</button>` : ""}
       </form></details>` : ""}
   </div>`;
@@ -267,7 +309,24 @@ async function vueLivre(r) {
     toast("Fiche enregistrée.");
   };
   const cc = document.getElementById("cherchCouv");
-  if (cc) cc.onclick = async () => { cc.disabled = true; cc.textContent = "Recherche…"; let r = null; try { r = await chercherCouverture(l, !!l.couverture); } catch (e) { toast("Les catalogues en ligne ne répondent pas : " + e.message); cc.disabled = false; cc.textContent = "Chercher la couverture"; return; } if (r) { await updateDoc(doc(db, "books", l.id), { ...r, couvertureRetiree: false }); toast("Couverture ajoutée."); } else { toast("Aucune couverture trouvée pour ce titre."); cc.disabled = false; cc.textContent = "Chercher la couverture"; } };
+  if (cc) cc.onclick = async () => { cc.disabled = true; cc.textContent = "Recherche…"; let r = null; try { r = await chercherCouverture(l, !!l.couverture); } catch (e) { toast("Les catalogues en ligne ne répondent pas : " + e.message); cc.disabled = false; cc.textContent = "Recherche automatique"; return; } if (r) { await updateDoc(doc(db, "books", l.id), { ...r, couvertureRetiree: false }); toast("Couverture ajoutée."); } else { toast("Aucune couverture trouvée automatiquement : importez-la ou collez son adresse."); cc.disabled = false; cc.textContent = "Recherche automatique"; } };
+  const det = document.getElementById("detCouv"); if (det) det.ontoggle = () => { S.couvOuvert = det.open ? l.id : null; };
+  const fc = document.getElementById("ficCouv");
+  if (fc) fc.onchange = async () => {
+    const f = fc.files[0]; if (!f) return; const z = document.getElementById("etatCouv"); z.textContent = "Préparation de l'image…";
+    try { const data = await reduireImage(f); await enregistrerCouvImportee(l, data); toast("Couverture importée."); }
+    catch (e) { z.innerHTML = `<span class="erreur" style="display:block">${esc(e.message)}</span>`; }
+  };
+  const uc = document.getElementById("urlCouv");
+  if (uc) uc.onsubmit = async (e) => {
+    e.preventDefault(); const u = uc.u.value.trim(); const z = document.getElementById("etatCouv");
+    if (!/^https:\/\//i.test(u)) { z.innerHTML = `<span class="erreur" style="display:block">L'adresse doit commencer par https://</span>`; return; }
+    z.textContent = "Vérification de l'image…";
+    const ok = await new Promise((res) => { const i = new Image(); i.onload = () => res(i.naturalWidth > 20); i.onerror = () => res(false); i.src = u; setTimeout(() => res(false), 10000); });
+    if (!ok) { z.innerHTML = `<span class="erreur" style="display:block">Cette adresse ne donne pas une image. Copiez bien « l'adresse de l'image », pas celle de la page.</span>`; return; }
+    await updateDoc(doc(db, "books", l.id), { couverture: u, couvertureSource: "Adresse collée", couvertureRetiree: false });
+    toast("Couverture enregistrée.");
+  };
   const rc = document.getElementById("retCouv");
   if (rc) rc.onclick = async () => { await updateDoc(doc(db, "books", l.id), { couverture: null, couvertureRetiree: true }); toast("Couverture retirée."); };
   const sp = document.getElementById("suppr");

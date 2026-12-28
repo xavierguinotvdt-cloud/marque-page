@@ -64,6 +64,12 @@ service cloud.firestore {
       }
     }
 
+    // Couvertures importées (image réduite, une par livre)
+    match /covers/{livre} {
+      allow read: if membre();
+      allow write: if famille() && (request.resource == null || request.resource.data.img.size() < 400000);
+    }
+
     // Demandes d'emprunt
     match /requests/{id} {
       allow read: if famille() || (membre() && resource.data.uid == request.auth.uid);
