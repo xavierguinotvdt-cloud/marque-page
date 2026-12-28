@@ -70,6 +70,17 @@ service cloud.firestore {
       allow write: if famille() && (request.resource == null || request.resource.data.img.size() < 400000);
     }
 
+    // Tous les avis à la fois (statistiques), pour la famille
+    match /{chemin=**}/reviews/{uid} {
+      allow read: if famille();
+    }
+
+    // Historique des prêts rendus
+    match /loans/{id} {
+      allow read, create: if famille();
+      allow update, delete: if admin();
+    }
+
     // Demandes d'emprunt
     match /requests/{id} {
       allow read: if famille() || (membre() && resource.data.uid == request.auth.uid);

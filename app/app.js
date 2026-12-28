@@ -1,7 +1,7 @@
 // Le Marque-page — appli de la bibliothèque familiale.
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, serverTimestamp, Timestamp, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, collectionGroup, serverTimestamp, Timestamp, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { FIREBASE_CONFIG, ADMIN_EMAIL, APP_URL, PLAN, RAPPEL_JOURS } from "./config.js";
 
 const fb = initializeApp(FIREBASE_CONFIG);
@@ -101,10 +101,10 @@ function rendre() {
   const r = route();
   if (!S.user) { $nav.hidden = true; return r.v === "inscription" ? vueInscription(r.p.get("code")) : vueConnexion(); }
   if (!S.profil) return;
-  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, inscription: vueCatalogue };
+  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, inscription: vueCatalogue };
   const f = vues[r.v] || vueCatalogue;
   if (r.v !== "admin") S.dernierVue = r.v;
-  if (!estFamille() && ["scan", "ranger", "admin", "impression"].includes(r.v)) return vueCatalogue(r);
+  if (!estFamille() && ["scan", "ranger", "admin", "impression", "stats"].includes(r.v)) return vueCatalogue(r);
   f(r);
 }
 
@@ -233,7 +233,7 @@ function vueCatalogue() {
     <div class="puces">${filtres.map((f) => `<button class="puce ${f === S.filtre ? "on" : ""}" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
   </header>
   <div class="contenu" style="padding-top:0">
-    <div class="ligne ecart petit"><div class="doux"><strong style="color:#2b2420">${liste.length}</strong> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><a href="#/plan" style="font-weight:600">Voir le plan →</a></div>
+    <div class="ligne ecart petit"><div class="doux"><strong style="color:#2b2420">${liste.length}</strong> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px">${estFamille() ? '<a href="#/stats" style="font-weight:600">Statistiques</a>' : ""}<a href="#/plan" style="font-weight:600">Plan →</a></span></div>
     ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
       : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Notre bibliothèque est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Notre bibliothèque est vide pour l'instant."}</div>`}
   </div>`;
@@ -375,7 +375,11 @@ async function enregistrerPret(l, qui, demandeId) {
   const echeance = Timestamp.fromDate(new Date(Date.now() + RAPPEL_JOURS * 864e5));
   await updateDoc(doc(db, "books", l.id), { pret: { ...qui, depuis: serverTimestamp(), echeance, rappele: false, par: S.profil.nom, demandeId: demandeId || null } });
 }
-async function rendre_livre(l) { await updateDoc(doc(db, "books", l.id), { pret: deleteField() }); toast("Retour enregistré. Merci !"); }
+async function rendre_livre(l) {
+  const p = l.pret || {};
+  await addDoc(collection(db, "loans"), { livreId: l.id, titre: l.title, auteur: l.author || "", uid: p.uid || null, nom: p.nom || "", depuis: p.depuis || null, rendu: serverTimestamp(), rappele: !!p.rappele });
+  await updateDoc(doc(db, "books", l.id), { pret: deleteField() }); toast("Retour enregistré. Merci !");
+}
 async function demanderEmprunt(l) {
   await addDoc(collection(db, "requests"), { livreId: l.id, titre: l.title, uid: S.profil.uid, nom: S.profil.nom, email: S.profil.email, statut: "en_attente", creeLe: serverTimestamp() });
   await addDoc(collection(db, "outbox"), { versRole: "famille", sujet: `Demande d'emprunt : ${l.title}`, texte: `${S.profil.nom} aimerait emprunter « ${l.title} » (${nomAuteur(l.author)}).\n\nPour répondre : ${APP_URL}#/prets`, envoye: false, creeLe: serverTimestamp() });
@@ -693,6 +697,7 @@ function vueMoi() {
   <div class="contenu" style="padding-top:0">${corps}
     <a class="btn pointille" href="#/scan">+ Ajouter un livre (scan ou saisie)</a>
     <div style="border-top:1px solid #d8ccb4;padding-top:14px;display:flex;flex-direction:column;gap:8px"><div class="mini surtitre">Réglages</div>
+    <a class="btn plein" href="#/stats">Statistiques de la bibliothèque</a>
     <div class="grille2"><a class="btn" href="#/admin">${estAdmin() ? "Administration" : "Inviter un proche"}</a><button class="btn" id="dec">Se déconnecter</button></div></div></div>`;
   $app.querySelectorAll("[data-qui]").forEach((b) => (b.onclick = () => { S.vueMembre = b.dataset.qui; vueMoi(); }));
   $app.querySelectorAll("[data-ong]").forEach((b) => (b.onclick = () => { S.ongletMoi = b.dataset.ong; vueMoi(); }));
@@ -782,6 +787,86 @@ function vueImpression() {
   <h1>Inventaire de la bibliothèque</h1><div class="doux petit">${l.length} titres · ${vol} volumes · état au ${new Date().toLocaleDateString("fr-FR")}</div>
   <table><thead><tr><th>Auteur</th><th>Titre</th><th>Année</th><th>Ex.</th><th>Emplacement</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(x.author)}</td><td>${esc(x.title)}</td><td>${esc(x.year ?? "")}</td><td>${esc(x.copies || 1)}</td><td>${esc(x.place ? `${x.place.porte}-${x.place.etagere}` : "à ranger")}</td></tr>`).join("")}</tbody></table></div>`;
   document.getElementById("imp").onclick = () => window.print();
+}
+
+// ---------- statistiques ----------
+function barres(items, opts = {}) {
+  const max = Math.max(1, ...items.map((x) => x.n));
+  return `<div style="display:flex;flex-direction:column;gap:6px">${items.map((x) => `<div style="display:grid;grid-template-columns:${opts.large || "minmax(0,1.3fr)"} minmax(0,2fr) 38px;gap:8px;align-items:center;font-size:14px">
+    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(x.label)}">${x.lien ? `<a href="${esc(x.lien)}">${esc(x.label)}</a>` : esc(x.label)}</span>
+    <span style="background:#e9dfca;border-radius:4px;height:16px;overflow:hidden"><span style="display:block;height:100%;width:${Math.max(2, Math.round((x.n / max) * 100))}%;background:${esc(x.couleur || "#24402f")};border-radius:4px${x.couleur && /^#f/i.test(x.couleur) ? ";box-shadow:inset 0 0 0 1px #c4b597" : ""}"></span></span>
+    <span style="text-align:right;font-weight:700">${x.n}</span></div>`).join("")}</div>`;
+}
+const chiffre = (n, l, sous = "") => `<div class="carte" style="gap:2px;padding:12px 14px"><div style="font-family:'Libre Baskerville',serif;font-size:26px;color:#24402f;font-weight:700">${n}</div><div class="petit" style="font-weight:600">${l}</div>${sous ? `<div class="mini doux">${sous}</div>` : ""}</div>`;
+const pct = (a, b) => (b ? Math.round((a / b) * 100) : 0);
+async function vueStats() {
+  nav("moi");
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Notre bibliothèque en chiffres</div><h1>Statistiques</h1></header><div class="contenu" style="padding-top:0"><div class="doux">Calcul en cours…</div></div>`;
+  const famille = S.membres.filter((m) => m.role !== "proche");
+  let avis = [], histo = [];
+  try {
+    await Promise.all(famille.map((m) => (S.lectures[m.uid] ? null : chargerLectures(m.uid))));
+    const [a, h] = await Promise.all([getDocs(collectionGroup(db, "reviews")), getDocs(collection(db, "loans"))]);
+    avis = a.docs.map((d) => ({ livreId: d.ref.parent.parent.id, ...d.data() })); histo = h.docs.map((d) => d.data());
+  } catch (e) { console.error(e); }
+  if (route().v !== "stats") return;
+  const L = [...S.livres.values()], livres = L.filter((l) => !l.toIdentify);
+  const vol = L.reduce((t, l) => t + (Number(l.copies) || 1), 0);
+  const ranges = L.filter((l) => l.place).length, couv = L.filter((l) => l.couverture).length;
+  const pretes = L.filter((l) => l.pret), maintenant = Date.now();
+  const enRetard = pretes.filter((l) => l.pret.echeance && (l.pret.echeance.toMillis ? l.pret.echeance.toMillis() : l.pret.echeance.seconds * 1000) < maintenant);
+  // auteurs
+  const parAuteur = new Map(); livres.forEach((l) => { const k = nomAuteur(l.author) || "Auteur inconnu"; parAuteur.set(k, (parAuteur.get(k) || 0) + 1); });
+  const auteurs = [...parAuteur.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "fr"));
+  const seuls = auteurs.filter(([, n]) => n === 1).length;
+  // années
+  const annees = livres.map((l) => parseInt(String(l.year || "").match(/\d{4}/)?.[0])).filter((y) => y > 1400 && y < 2100).sort((a, b) => a - b);
+  const decen = new Map(); annees.forEach((y) => { const d = Math.floor(y / 10) * 10; decen.set(d, (decen.get(d) || 0) + 1); });
+  const avant = annees.filter((y) => y < 1900).length;
+  const decennies = [...decen.entries()].filter(([d]) => d >= 1900).sort((a, b) => a[0] - b[0]);
+  const lignesAnnees = [...(avant ? [{ label: "Avant 1900", n: avant }] : []), ...decennies.map(([d, n]) => ({ label: `${d}–${d + 9}`, n }))];
+  const mediane = annees.length ? annees[Math.floor(annees.length / 2)] : null;
+  const plusAncien = livres.filter((l) => parseInt(l.year) === annees[0])[0], plusRecent = livres.filter((l) => parseInt(l.year) === annees[annees.length - 1])[0];
+  // couleurs de tranche
+  const coul = new Map(); L.forEach((l) => { if (l.colorName) { const k = l.colorName; const c = coul.get(k) || { n: 0, hex: l.color }; c.n++; coul.set(k, c); } });
+  const couleurs = [...coul.entries()].sort((a, b) => b[1].n - a[1].n);
+  // rangement par porte
+  const portes = Object.entries(PLAN.portes).map(([p, n]) => ({ label: `Porte ${p}`, n: L.filter((l) => l.place && l.place.porte === p).length }));
+  const etageres = Object.entries(PLAN.portes).flatMap(([p, n]) => Array.from({ length: n }, (_, i) => ({ label: `${p}-${i + 1}`, n: compteEtagere(p, i + 1) })));
+  const pleine = etageres.slice().sort((a, b) => b.n - a.n)[0];
+  // lectures
+  const lect = famille.map((m) => { const r = S.lectures[m.uid] || {}; const v = Object.values(r); return { m, lu: v.filter((x) => x === "lu").length, enc: v.filter((x) => x === "en_cours").length, al: v.filter((x) => x === "a_lire").length, env: (m.uid === S.profil.uid ? S.envies : S["envies_" + m.uid] || []).length }; });
+  const luParLivre = new Map(); famille.forEach((m) => Object.entries(S.lectures[m.uid] || {}).forEach(([id, st]) => { if (st === "lu") luParLivre.set(id, (luParLivre.get(id) || 0) + 1); }));
+  const luParTous = [...luParLivre.entries()].filter(([, n]) => n >= 2).map(([id, n]) => ({ l: S.livres.get(id), n })).filter((x) => x.l).sort((a, b) => b.n - a.n).slice(0, 5);
+  const totalLus = new Set([...luParLivre.keys()]).size;
+  // avis
+  const notes = new Map(); avis.forEach((a) => { if (!a.etoiles) return; const x = notes.get(a.livreId) || { s: 0, n: 0 }; x.s += a.etoiles; x.n++; notes.set(a.livreId, x); });
+  const mieuxNotes = [...notes.entries()].map(([id, x]) => ({ l: S.livres.get(id), moy: x.s / x.n, n: x.n })).filter((x) => x.l).sort((a, b) => b.moy - a.moy || b.n - a.n).slice(0, 5);
+  const moyenne = avis.filter((a) => a.etoiles).length ? (avis.filter((a) => a.etoiles).reduce((t, a) => t + a.etoiles, 0) / avis.filter((a) => a.etoiles).length) : 0;
+  const parNoteur = new Map(); avis.forEach((a) => parNoteur.set(a.nom, (parNoteur.get(a.nom) || 0) + 1));
+  // prêts (historique + en cours)
+  const tousPrets = [...histo.map((h) => ({ id: h.livreId, titre: h.titre, nom: h.nom })), ...pretes.map((l) => ({ id: l.id, titre: l.title, nom: l.pret.nom }))];
+  const parEmprunteur = new Map(); tousPrets.forEach((p) => parEmprunteur.set(p.nom || "?", (parEmprunteur.get(p.nom || "?") || 0) + 1));
+  const parLivrePrete = new Map(); tousPrets.forEach((p) => { const x = parLivrePrete.get(p.id) || { titre: p.titre, n: 0 }; x.n++; parLivrePrete.set(p.id, x); });
+  const durees = histo.filter((h) => h.depuis && h.rendu).map((h) => ((h.rendu.toMillis ? h.rendu.toMillis() : h.rendu.seconds * 1000) - (h.depuis.toMillis ? h.depuis.toMillis() : h.depuis.seconds * 1000)) / 864e5);
+  const dureeMoy = durees.length ? Math.round(durees.reduce((a, b) => a + b, 0) / durees.length) : null;
+  // ajouts
+  const ajouts = L.filter((l) => l.ajoutePar);
+  const sec = (t, c) => `<section class="carte"><h2>${t}</h2>${c}</section>`;
+  const vide = (t) => `<div class="doux petit">${t}</div>`;
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Notre bibliothèque en chiffres</div><h1>Statistiques</h1><div class="mini doux">État au ${new Date().toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })}</div></header>
+  <div class="contenu" style="padding-top:0">
+    <div class="grille2">${chiffre(L.length, "titres", `${vol} volumes${L.filter((l) => (l.copies || 1) > 1).length ? ` · ${L.filter((l) => (l.copies || 1) > 1).length} en plusieurs exemplaires` : ""}`)}${chiffre(auteurs.length, "auteurs", `${seuls} avec un seul livre`)}${chiffre(pct(ranges, L.length) + " %", "rangés", `${ranges} rangés · ${L.length - ranges} à ranger`)}${chiffre(pct(couv, L.length) + " %", "avec couverture", `${couv} sur ${L.length}`)}${chiffre(pretes.length, "prêtés en ce moment", enRetard.length ? `dont ${enRetard.length} depuis plus de ${RAPPEL_JOURS} jours` : "aucun en retard")}${chiffre(totalLus, "livres lus", "par au moins un membre de la famille")}</div>
+    ${L.filter((l) => l.toIdentify || l.confirmTitle || l.confirmYear).length ? `<a class="carte" href="#/catalogue" style="color:#6b4a22;background:#fbe7b5;border-color:#e8cf8f">${L.filter((l) => l.toIdentify).length} livre(s) à identifier · ${L.filter((l) => l.confirmTitle || l.confirmYear).length} fiche(s) à confirmer (filtre « À confirmer »)</a>` : ""}
+    ${sec("Auteurs les plus présents", barres(auteurs.slice(0, 12).map(([a, n]) => ({ label: a, n }))))}
+    ${sec("Années de parution", annees.length ? `<div class="petit doux">${annees.length} livres datés · le plus ancien : <b>${esc(plusAncien?.title || "")}</b> (${annees[0]}) · le plus récent : <b>${esc(plusRecent?.title || "")}</b> (${annees[annees.length - 1]}) · année médiane : ${mediane}</div>${barres(lignesAnnees, { large: "90px" })}` : vide("Aucune date renseignée."))}
+    ${sec("Couleurs des tranches", couleurs.length ? barres([...couleurs.slice(0, 12).map(([c, x]) => ({ label: c, n: x.n, couleur: x.hex || "#9a6b3a" })), ...(couleurs.length > 12 ? [{ label: `Autres (${couleurs.length - 12} couleurs)`, n: couleurs.slice(12).reduce((t, [, x]) => t + x.n, 0), couleur: "#9a6b3a" }] : [])]) : vide("Pas de couleur renseignée."))}
+    ${sec("Rangement", `${barres(portes, { large: "80px" })}${pleine && pleine.n ? `<div class="petit doux">Étagère la plus remplie : <b>${pleine.label}</b> (${pleine.n} livres)</div>` : ""}<a class="btn pointille" href="#/plan">Voir le plan</a>`)}
+    ${sec("Lectures de la famille", lect.length ? `<div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:14px"><thead><tr style="text-align:left;color:#5e5348"><th style="padding:4px">Membre</th><th>Lus</th><th>En cours</th><th>À lire</th><th>Envies</th></tr></thead><tbody>${lect.map((x) => `<tr style="border-top:1px solid #eee3cf"><td style="padding:6px 4px;font-weight:600">${esc(x.m.nom)}</td><td>${x.lu}</td><td>${x.enc}</td><td>${x.al}</td><td>${x.env}</td></tr>`).join("")}</tbody></table></div>${luParTous.length ? `<div class="petit"><b>Lus par plusieurs d'entre nous :</b> ${luParTous.map((x) => `<a href="#/livre/${x.l.id}">${esc(x.l.title)}</a> (${x.n})`).join(", ")}</div>` : ""}` : vide("Pas encore de lectures."))}
+    ${sec("Avis et notes", avis.length ? `<div class="petit doux">${avis.length} avis · note moyenne ${moyenne.toFixed(1).replace(".", ",")} / 5 · ${[...parNoteur.entries()].map(([n, c]) => `${esc(n)} : ${c}`).join(" · ")}</div>${mieuxNotes.length ? `<div class="petit"><b>Les mieux notés</b></div>${mieuxNotes.map((x) => `<a class="rang" href="#/livre/${x.l.id}"><div class="vignette" style="background:${esc(fond(x.l))}"></div><div class="info"><b>${esc(x.l.title)}</b><span class="mini doux">${esc(nomAuteur(x.l.author))}</span></div><span class="etoiles" aria-label="${x.moy.toFixed(1)} sur 5">${"★".repeat(Math.round(x.moy))}</span></a>`).join("")}` : ""}` : vide("Pas encore d'avis : notez les livres depuis leur fiche."))}
+    ${sec("Prêts", tousPrets.length ? `<div class="petit doux">${tousPrets.length} prêt(s) enregistré(s) depuis le début${dureeMoy !== null ? ` · durée moyenne d'un prêt : ${dureeMoy} jour(s)` : ""}</div><div class="petit"><b>Emprunteurs</b></div>${barres([...parEmprunteur.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([n, c]) => ({ label: n, n: c })))}<div class="petit"><b>Livres les plus prêtés</b></div>${barres([...parLivrePrete.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 5).map(([id, x]) => ({ label: x.titre, n: x.n, lien: "#/livre/" + id })))}` : vide("Aucun prêt pour l'instant. L'historique commence avec les premiers retours."))}
+    ${ajouts.length ? sec("Nouveautés", `<div class="petit doux">${ajouts.length} livre(s) ajouté(s) depuis l'import de la liste.</div>`) : ""}
+  </div>`;
 }
 
 // ---------- installation hors ligne ----------
