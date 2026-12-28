@@ -1121,7 +1121,9 @@ async function vueAdmin() {
     <section class="carte"><h2>Membres</h2>${S.membres.sort((a, b) => a.nom.localeCompare(b.nom, "fr")).map((m) => `<div class="rang" style="cursor:default"><div class="info"><b>${esc(m.nom)}</b><span class="mini doux">${esc(m.email)} · ${m.role === "proche" ? "proche" : m.role === "admin" ? "administrateur" : "famille"}</span></div>${admin && m.uid !== S.profil.uid ? `<button class="btn danger" style="min-height:40px" data-suppr="${m.uid}">Retirer</button>` : ""}</div>`).join("")}</section>
     <section class="carte" id="invits"><h2>Invitations en attente</h2><div class="doux petit">Chargement…</div></section>
     ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
-    <section class="carte"><h2>Résumés</h2><div class="petit doux">Ajoute un petit résumé à chaque livre qui n'en a pas : Google Livres, puis Wikipédia, puis Open Library. Le résumé de la fiche d'un livre se cherche aussi tout seul quand on l'ouvre.</div><button class="btn plein" id="resumes">${resEnCours ? "Arrêter la recherche" : `Ajouter les résumés (${sansResume().length} livres)`}</button><div id="resEtat" class="petit doux">${esc(S.resMsg || "")}</div></section>
+    <section class="carte"><h2>Résumés</h2><div class="petit doux">Ajoute un petit résumé à chaque livre qui n'en a pas : Google Livres, puis Wikipédia, puis Open Library. Le résumé de la fiche d'un livre se cherche aussi tout seul quand on l'ouvre.</div><button class="btn plein" id="resumes">${resEnCours ? "Arrêter la recherche" : `Ajouter les résumés (${sansResume().length} livres)`}</button><div id="resEtat" class="petit doux">${esc(S.resMsg || "")}</div>
+      <div style="border-top:1px solid #cdbf9f;padding-top:10px;display:flex;flex-direction:column;gap:8px"><div class="petit">Pour ceux qui restent sans résumé : exportez la liste, envoyez-la à Claude, puis importez le fichier de résumés qu'il vous rend.</div>
+      <div class="grille2"><button class="btn" id="expSansRes">Livres sans résumé (${[...S.livres.values()].filter((l) => !l.resume && !l.toIdentify).length})</button><button class="btn" id="impResBtn">Importer des résumés</button></div><input type="file" id="impRes" accept=".json,application/json" hidden><div id="impResEtat" class="petit doux">${esc(S.impResMsg || "")}</div></div></section>
     <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore, à partir du titre et de l'auteur : Google Livres, Open Library, Amazon (par ISBN) et Wikipédia. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
     <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
   </div>`;
@@ -1143,6 +1145,29 @@ async function vueAdmin() {
   document.getElementById("csv").onclick = exporterCsv;
   document.getElementById("couvs").onclick = toutesCouvertures;
   document.getElementById("resumes").onclick = tousResumes;
+  document.getElementById("expSansRes").onclick = () => {
+    const liste = [...S.livres.values()].filter((l) => !l.resume && !l.toIdentify).sort(triLivres).map((l) => ({ id: l.id, titre: l.title, auteur: l.author || "", annee: l.year || null, isbn: l.isbn || null }));
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ type: "marque-page-sans-resume", date: new Date().toISOString().slice(0, 10), livres: liste }, null, 1)], { type: "application/json" }));
+    a.download = `livres-sans-resume-${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove();
+    toast(`${liste.length} livres exportés.`);
+  };
+  document.getElementById("impResBtn").onclick = () => document.getElementById("impRes").click();
+  document.getElementById("impRes").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const dire = (m) => { S.impResMsg = m; const zz = document.getElementById("impResEtat"); if (zz) zz.textContent = m; }; const z = { set textContent(m) { dire(m); } };
+    let d; try { d = JSON.parse(await f.text()); } catch { z.textContent = "Fichier illisible."; return; }
+    const liste = Array.isArray(d) ? d : d.resumes || [];
+    let ok = 0, deja = 0, inconnus = 0;
+    for (const r of liste) {
+      const l = S.livres.get(r.id); const t = String(r.resume || "").trim();
+      if (!l || !t) { inconnus++; continue; }
+      if (l.resume) { deja++; continue; }
+      await updateDoc(doc(db, "books", l.id), { resume: t.slice(0, 2000), resumeSource: String(r.source || "Rédigé avec Claude").slice(0, 120), resumeRecherche: 2 });
+      ok++; z.textContent = `${ok} résumé${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}…`;
+    }
+    z.textContent = `${ok} résumé${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}${deja ? ` · ${deja} livre${deja > 1 ? "s" : ""} avai${deja > 1 ? "ent" : "t"} déjà un résumé (gardé)` : ""}${inconnus ? ` · ${inconnus} ligne${inconnus > 1 ? "s" : ""} ignorée${inconnus > 1 ? "s" : ""}` : ""}.`;
+    e.target.value = "";
+  };
   if (premier || S.invitsHtml == null) chargerInvitations(); else document.getElementById("invits").innerHTML = S.invitsHtml, brancherInvits();
 }
 async function chargerInvitations() {
