@@ -1,0 +1,27 @@
+name: Publication des règles Firestore
+on:
+  push:
+    branches: [main]
+    paths: ["firestore.rules", ".github/workflows/regles.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regles:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Clé du compte de service
+        env:
+          CLE: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: printf '%s' "$CLE" > "$RUNNER_TEMP/cle.json"
+      - name: Publier les règles
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/cle.json
+        run: npx --yes firebase-tools@13 deploy --only firestore:rules --project marque-page-75891 --non-interactive
+      - name: Effacer la clé
+        if: always()
+        run: rm -f "$RUNNER_TEMP/cle.json"
