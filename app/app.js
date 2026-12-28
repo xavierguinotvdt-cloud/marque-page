@@ -101,10 +101,10 @@ function rendre() {
   const r = route();
   if (!S.user) { $nav.hidden = true; return r.v === "inscription" ? vueInscription(r.p.get("code")) : vueConnexion(); }
   if (!S.profil) return;
-  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, inscription: vueCatalogue };
+  const vues = { catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
   const f = vues[r.v] || vueCatalogue;
   if (r.v !== "admin") S.dernierVue = r.v;
-  if (!estFamille() && ["scan", "ranger", "admin", "impression", "stats"].includes(r.v)) return vueCatalogue(r);
+  if (!estFamille() && ["scan", "ranger", "admin", "impression", "stats", "lectures"].includes(r.v)) return vueCatalogue(r);
   f(r);
 }
 
@@ -355,7 +355,7 @@ async function chargerAvis(l) {
       <label class="ligne petit"><input type="checkbox" name="prive" ${mien.prive ? "checked" : ""} style="width:20px;height:20px"> Mon avis reste privé (famille seulement)</label>
       <button class="btn plein" type="submit">Enregistrer mon avis</button></form>`;
     z.querySelectorAll("[data-et]").forEach((b) => (b.onclick = () => { et = Number(b.dataset.et); mien.texte = z.querySelector("textarea").value; mien.prive = z.querySelector("[name=prive]").checked; dessin(); }));
-    z.querySelector("#fa").onsubmit = async (e) => { e.preventDefault(); const f = e.target; await setDoc(doc(db, "books", l.id, "reviews", S.profil.uid), { nom: S.profil.nom, etoiles: et, texte: f.texte.value.trim(), prive: f.prive.checked, majLe: serverTimestamp() }); toast("Avis enregistré."); chargerAvis(l); };
+    z.querySelector("#fa").onsubmit = async (e) => { e.preventDefault(); const f = e.target; await setDoc(doc(db, "books", l.id, "reviews", S.profil.uid), { nom: S.profil.nom, etoiles: et, texte: f.texte.value.trim(), prive: f.prive.checked, majLe: serverTimestamp() }); toast("Avis enregistré."); if (S.mesNotes) S.mesNotes[l.id] = et; chargerAvis(l); };
   };
   dessin();
 }
@@ -763,7 +763,8 @@ function vueMoi() {
   <div class="contenu" style="padding-top:0">${corps}
     <a class="btn pointille" href="#/scan">+ Ajouter un livre (scan ou saisie)</a>
     <div style="border-top:1px solid #d8ccb4;padding-top:14px;display:flex;flex-direction:column;gap:8px"><div class="mini surtitre">Réglages</div>
-    <a class="btn plein" href="#/stats">Statistiques de la bibliothèque</a>
+    <a class="btn plein" href="#/lectures">Cocher mes lectures et noter en série</a>
+    <a class="btn" href="#/stats">Statistiques de la bibliothèque</a>
     <div class="grille2"><a class="btn" href="#/admin">${estAdmin() ? "Administration" : "Inviter un proche"}</a><button class="btn" id="dec">Se déconnecter</button></div></div></div>`;
   $app.querySelectorAll("[data-qui]").forEach((b) => (b.onclick = () => { S.vueMembre = b.dataset.qui; vueMoi(); }));
   $app.querySelectorAll("[data-ong]").forEach((b) => (b.onclick = () => { S.ongletMoi = b.dataset.ong; vueMoi(); }));
@@ -855,6 +856,73 @@ function vueImpression() {
   <h1>Inventaire de la bibliothèque</h1><div class="doux petit">${l.length} titres · ${vol} volumes · état au ${new Date().toLocaleDateString("fr-FR")}</div>
   <table><thead><tr><th>Auteur</th><th>Titre</th><th>Année</th><th>Ex.</th><th>Emplacement</th></tr></thead><tbody>${l.map((x) => `<tr><td>${esc(x.author)}</td><td>${esc(x.title)}</td><td>${esc(x.year ?? "")}</td><td>${esc(x.copies || 1)}</td><td>${esc(x.place ? `${x.place.porte}-${x.place.etagere}` : "à ranger")}</td></tr>`).join("")}</tbody></table></div>`;
   document.getElementById("imp").onclick = () => window.print();
+}
+
+// ---------- cocher ses lectures en série ----------
+async function vueLectures() {
+  nav("moi");
+  const moi = S.profil.uid;
+  if (S.lectures[moi] && S.mesNotes) return dessinerLectures();
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Mes lectures</div><h1>Cocher et noter</h1></header><div class="contenu" style="padding-top:0"><div class="doux">Chargement…</div></div>`;
+  if (!S.lectures[moi]) await chargerLectures(moi);
+  if (!S.mesNotes) {
+    try { const qs = await getDocs(collectionGroup(db, "reviews")); S.mesNotes = {}; qs.docs.forEach((d) => { if (d.id === moi) S.mesNotes[d.ref.parent.parent.id] = d.data().etoiles || 0; }); }
+    catch (e) { S.mesNotes = {}; }
+  }
+  if (route().v !== "lectures") return;
+  dessinerLectures();
+}
+function dessinerLectures() {
+  const moi = S.profil.uid, lect = S.lectures[moi] || {}, notes = S.mesNotes || {};
+  const q = norm(S.lectQ || ""), f = S.lectF || "Tous";
+  const tous = [...S.livres.values()].filter((l) => !l.toIdentify).sort(triLivres);
+  const liste = tous.filter((l) => (!q || norm(l.title + " " + l.author).includes(q)) && (f === "Tous" || (f === "Lus" ? lect[l.id] === "lu" : lect[l.id] !== "lu")));
+  const nbLus = tous.filter((l) => lect[l.id] === "lu").length;
+  const etoiles = (id) => [1, 2, 3, 4, 5].map((n) => `<button type="button" data-note="${id}" data-n="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}" aria-pressed="${(notes[id] || 0) >= n}" style="background:none;border:0;padding:0;width:30px;min-height:44px;font-size:22px;color:#9a6b3a;cursor:pointer">${(notes[id] || 0) >= n ? "★" : "☆"}</button>`).join("");
+  $app.innerHTML = `<header class="entete"><div class="surtitre">Mes lectures · ${esc(S.profil.nom)}</div><h1>Cocher et noter</h1>
+    <div class="petit doux">Cochez les livres lus et touchez les étoiles : tout s'enregistre aussitôt. Donner une note coche aussi « Lu ». Toucher à nouveau la même étoile retire la note.</div>
+    <label class="recherche">${svg(ico.loupe, 20, "#5e5348")}<input id="lq" type="search" placeholder="Titre ou auteur" aria-label="Filtrer" value="${esc(S.lectQ || "")}"></label>
+    <div class="ligne ecart"><div class="puces">${["Tous", "Non lus", "Lus"].map((x) => `<button class="puce ${x === f ? "on" : ""}" data-lf="${x}">${x}</button>`).join("")}</div><span class="petit doux" id="compteLus">${nbLus} lu${nbLus > 1 ? "s" : ""} / ${tous.length}</span></div></header>
+  <div class="contenu" style="padding-top:0;gap:0">${liste.map((l) => `<div class="rang" style="cursor:default;gap:8px;padding:6px 0">
+      <label style="display:flex;align-items:center;justify-content:center;width:44px;min-height:44px;flex:none;cursor:pointer"><input type="checkbox" data-lu="${l.id}" ${lect[l.id] === "lu" ? "checked" : ""} aria-label="Lu : ${esc(l.title)}" style="width:24px;height:24px;accent-color:#24402f"></label>
+      <div class="info"><a href="#/livre/${l.id}" style="color:#2b2420"><b style="font-size:14px">${esc(l.title)}</b></a><span class="mini doux">${esc(nomAuteur(l.author))}</span></div>
+      <div style="display:flex;flex:none">${etoiles(l.id)}</div></div>`).join("") || '<div class="doux petit">Aucun livre.</div>'}</div>`;
+  const lq = document.getElementById("lq");
+  lq.oninput = () => { S.lectQ = lq.value; const pos = lq.selectionStart; dessinerLectures(); const n = document.getElementById("lq"); n.focus(); n.setSelectionRange(pos, pos); };
+  $app.querySelectorAll("[data-lf]").forEach((b) => (b.onclick = () => { S.lectF = b.dataset.lf; dessinerLectures(); }));
+  $app.querySelectorAll("[data-lu]").forEach((c) => (c.onchange = () => marquerLu(c.dataset.lu, c.checked)));
+  $app.querySelectorAll("[data-note]").forEach((b) => (b.onclick = () => noter(b.dataset.note, Number(b.dataset.n))));
+}
+async function marquerLu(id, lu) {
+  const moi = S.profil.uid, l = S.livres.get(id); S.lectures[moi] = S.lectures[moi] || {};
+  const ref = doc(db, "users", moi, "reading", id);
+  try {
+    if (lu) { S.lectures[moi][id] = "lu"; await setDoc(ref, { statut: "lu", titre: l ? l.title : "", majLe: serverTimestamp() }); }
+    else { delete S.lectures[moi][id]; await deleteDoc(ref); }
+    majCompteLus();
+  } catch (e) { toast("Non enregistré : " + e.message); }
+}
+async function noter(id, n) {
+  const moi = S.profil.uid; S.mesNotes = S.mesNotes || {};
+  const nouvelle = S.mesNotes[id] === n ? 0 : n;
+  const ref = doc(db, "books", id, "reviews", moi);
+  try {
+    if (nouvelle) {
+      const ex = await getDoc(ref); const d = ex.exists() ? ex.data() : {};
+      await setDoc(ref, { nom: S.profil.nom, etoiles: nouvelle, texte: d.texte || "", prive: !!d.prive, majLe: serverTimestamp() });
+      if ((S.lectures[moi] || {})[id] !== "lu") { await marquerLu(id, true); const c = document.querySelector(`[data-lu="${id}"]`); if (c) c.checked = true; }
+    } else {
+      const ex = await getDoc(ref);
+      if (ex.exists() && ex.data().texte) await setDoc(ref, { ...ex.data(), etoiles: 0, majLe: serverTimestamp() }); else await deleteDoc(ref);
+    }
+    S.mesNotes[id] = nouvelle;
+    document.querySelectorAll(`[data-note="${id}"]`).forEach((b) => { const k = Number(b.dataset.n); b.textContent = nouvelle >= k ? "★" : "☆"; b.setAttribute("aria-pressed", String(nouvelle >= k)); });
+  } catch (e) { toast("Non enregistré : " + e.message); }
+}
+function majCompteLus() {
+  const z = document.getElementById("compteLus"); if (!z) return;
+  const lect = S.lectures[S.profil.uid] || {}; const tous = [...S.livres.values()].filter((l) => !l.toIdentify);
+  const n = tous.filter((l) => lect[l.id] === "lu").length; z.textContent = `${n} lu${n > 1 ? "s" : ""} / ${tous.length}`;
 }
 
 // ---------- statistiques ----------
