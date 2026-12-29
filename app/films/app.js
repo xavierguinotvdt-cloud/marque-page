@@ -665,6 +665,7 @@ async function vueReglages() {
     <div class="carte"><b>Nos abonnements</b><p class="discret">Pour savoir ce qui est inclus, en France.</p><div class="puces" id="abos">${S.reglages.tmdb ? '<span class="discret">Chargement…</span>' : '<span class="discret">Enregistrez d\'abord la clé TMDB.</span>'}</div></div>
     <div class="carte"><b>Membres</b>${S.membres.map((m) => `<div class="qui"><span>${esc(m.nom)}</span><span>${esc(m.email || "")}</span></div>`).join("")}${admin ? `<div id="ajout"></div>` : ""}</div>
     ${aCompleter.length && S.reglages.tmdb ? `<div class="carte"><b>Compléter les fiches</b><p class="discret">${aCompleter.length} titres vus sans genre, durée ni réalisateur (utile pour les statistiques et le filtre « moins de 2 h »).</p><button class="btn2" id="compl">Compléter maintenant</button><div class="progres" hidden id="pc"><i></i></div></div>` : ""}
+    ${(() => { const n = {}; for (const m of S.membres) for (const v of (S.vus[m.uid] || new Map()).values()) if (v.source === "netflix" || v.source === "fichier") n[v.source] = (n[v.source] || 0) + 1; return Object.keys(n).length ? `<div class="carte"><b>Annuler un import</b><p class="discret">Efface les visionnages ajoutés par un import (pour vous deux), afin de réimporter des listes corrigées. Les titres que vous avez notés sont conservés.</p>${Object.entries(n).map(([src, c]) => `<button class="btn2" data-annule="${src}">Effacer ${c} visionnage${c > 1 ? "s" : ""} importé${c > 1 ? "s" : ""} ${src === "netflix" ? "de Netflix" : "depuis un fichier"}</button>`).join("")}</div>` : ""; })()}
     <div class="carte"><a href="#/import">Importer un historique</a><a href="../">Ouvrir le Marque-page</a><button class="btn2" id="dec">Se déconnecter</button></div>
     <div class="credits"><img src="https://www.themoviedb.org/assets/2/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="TMDB">Cette appli utilise l'API TMDB sans être approuvée ni certifiée par TMDB. Plateformes : JustWatch.</div></div>`;
   document.getElementById("dec").onclick = () => signOut(auth);
@@ -698,6 +699,17 @@ async function vueReglages() {
       z.querySelectorAll("[data-add]").forEach((b) => b.onclick = async () => { const d = us.docs.find((x) => x.id === b.dataset.add).data(); await setDoc(doc(db, "films_membres", b.dataset.add), { nom: d.nom || d.email, email: (d.email || "").toLowerCase(), ajouteLe: serverTimestamp() }); toast(`${d.nom || d.email} a maintenant accès.`); location.reload(); });
     } catch { }
   }
+  $app.querySelectorAll("[data-annule]").forEach((b) => b.onclick = async () => {
+    const src = b.dataset.annule;
+    const cibles = [];
+    for (const m of S.membres) for (const [k, v] of (S.vus[m.uid] || new Map())) if (v.source === src && !v.note) cibles.push(doc(db, "films_users", m.uid, "vus", k));
+    if (!cibles.length) return toast("Rien à effacer.");
+    if (!confirm(`Effacer ${cibles.length} visionnages importés ${src === "netflix" ? "de Netflix" : "depuis un fichier"} ? Les titres notés sont gardés.`)) return;
+    b.disabled = true; b.textContent = "Effacement…";
+    try { for (let j = 0; j < cibles.length; j += 400) { const lot = writeBatch(db); cibles.slice(j, j + 400).forEach((r) => lot.delete(r)); await lot.commit(); } toast(`${cibles.length} visionnages effacés.`); }
+    catch (e) { toast("Effacement interrompu : " + e.message); }
+    setTimeout(vueReglages, 800);
+  });
   const c = document.getElementById("compl");
   if (c) c.onclick = async () => {
     c.disabled = true; const pc = document.getElementById("pc"); pc.hidden = false; let n = 0, i = 0;
