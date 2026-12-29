@@ -13,7 +13,7 @@ const db = getFirestore(fb);
 const S = {
   user: null, moi: null, membres: [], reglages: {}, titres: new Map(), vus: {}, envies: new Map(), communs: new Map(),
   unsub: [], genres: { movie: [], tv: [] }, details: new Map(), livres: null,
-  q: "", dec: { abos: true, type: "movie", genres: [], de: "", a: "", noteMin: "", tri: "popularity.desc", masquer: true, personne: null, page: 1 },
+  q: "", dec: { titre: "", abos: true, type: "movie", genres: [], de: "", a: "", noteMin: "", tri: "popularity.desc", masquer: true, personne: null, page: 1 },
   env: { onglet: "commun", dispo: true }, soir: { type: "movie", court: false, qui: "deux", tirage: null },
   stats: { qui: "tous", an: "tout" }, imp: null
 };
@@ -50,10 +50,18 @@ async function tmdb(chemin, params = {}) {
   const bearer = cle.length > 60;
   if (!bearer) p.api_key = cle;
   for (const [k, v] of Object.entries(p)) if (v !== "" && v != null) u.searchParams.set(k, v);
-  const r = await fetch(u, { headers: bearer ? { Authorization: "Bearer " + cle, accept: "application/json" } : { accept: "application/json" } });
-  if (r.status === 401) throw new Error("cle");
-  if (!r.ok) throw new Error("TMDB " + r.status);
-  return r.json();
+  const headers = bearer ? { Authorization: "Bearer " + cle, accept: "application/json" } : { accept: "application/json" };
+  for (let essai = 0; ; essai++) {
+    const ac = new AbortController(); const minuteur = setTimeout(() => ac.abort(), 15000);
+    let r;
+    try { r = await fetch(u, { headers, signal: ac.signal }); }
+    catch (e) { clearTimeout(minuteur); if (essai < 2) { await new Promise((ok) => setTimeout(ok, 1500 * (essai + 1))); continue; } throw new Error("réseau"); }
+    clearTimeout(minuteur);
+    if (r.status === 401) throw new Error("cle");
+    if ((r.status === 429 || r.status >= 500) && essai < 3) { const att = (+r.headers.get("Retry-After") || 2) * 1000; await new Promise((ok) => setTimeout(ok, att)); continue; }
+    if (!r.ok) throw new Error("TMDB " + r.status);
+    return r.json();
+  }
 }
 const erreurTmdb = (e) => e.message === "cle"
   ? `<div class="erreur">La clé TMDB manque ou n'est pas valide. <a href="#/reglages">Ouvrir les réglages</a></div>`
@@ -396,6 +404,7 @@ async function vueDecouvrir(r) {
       <label class="champ">Note TMDB<select id="note">${opt([["", "Toutes"], ["6", "6 et plus"], ["7", "7 et plus"], ["7.5", "7,5 et plus"], ["8", "8 et plus"]], D.noteMin)}</select></label>
       <label class="champ">Trier par<select id="tri">${opt([["popularity.desc", "Popularité"], ["vote_average.desc", "Note"], [D.type === "movie" ? "primary_release_date.desc" : "first_air_date.desc", "Plus récents"]], D.tri)}</select></label>
     </div>
+    <label class="champ">Titre<input type="search" id="dtitre" value="${esc(D.titre)}" placeholder="Ex. Dune" autocomplete="off"></label>
     ${D.type === "movie" ? `<label class="champ">Réalisateur ou acteur<input type="search" id="pers" value="${esc(D.personne?.nom || "")}" placeholder="Ex. Denis Villeneuve"></label><div id="persres" class="puces"></div>` : ""}
     <label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" id="masq" ${D.masquer ? "checked" : ""} style="width:20px;height:20px">Masquer ce qu'on a déjà vu</label>
     <p class="discret" id="nb"></p><div class="grille" id="res"></div><button class="btn2" id="plus" hidden>Voir plus</button></div>`;
@@ -405,6 +414,8 @@ async function vueDecouvrir(r) {
   $app.querySelectorAll("[data-genre]").forEach((b) => b.onclick = () => { const g = +b.dataset.genre; D.genres = D.genres.includes(g) ? D.genres.filter((x) => x !== g) : [...D.genres, g]; relancer(); });
   for (const [id, champ] of [["de", "de"], ["a", "a"], ["note", "noteMin"], ["tri", "tri"]]) document.getElementById(id).onchange = (e) => { D[champ] = e.target.value; relancer(); };
   document.getElementById("masq").onchange = (e) => { D.masquer = e.target.checked; relancer(); };
+  const dt = document.getElementById("dtitre");
+  let tt; dt.oninput = () => { clearTimeout(tt); tt = setTimeout(() => { D.titre = dt.value.trim(); D.page = 1; chargerDecouverte(false); }, 400); };
   const pers = document.getElementById("pers");
   if (pers) {
     let tm; pers.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
@@ -426,12 +437,20 @@ async function chargerDecouverte(ajout) {
   if (D.abos && abosIds().length) { p.with_watch_providers = abosIds().join("|"); p.with_watch_monetization_types = "flatrate"; }
   if (D.type === "movie" && D.personne) p.with_people = D.personne.id;
   try {
-    const r = await tmdb(`/discover/${D.type}`, p);
+    let r;
+    if (D.titre) {
+      // recherche par titre : TMDB ne filtre pas, on applique les filtres ici
+      r = await tmdb(`/search/${D.type}`, { query: D.titre, page: D.page, include_adult: "false" });
+      const an = (x) => +((x.release_date || x.first_air_date || "").slice(0, 4)) || 0;
+      r.results = r.results.filter((x) => (!D.genres.length || (x.genre_ids || []).some((g) => D.genres.includes(g)))
+        && (!D.de || an(x) >= +D.de) && (!D.a || (an(x) && an(x) <= +D.a)) && (!D.noteMin || (x.vote_average || 0) >= +D.noteMin));
+      if (D.abos && abosIds().length) { const ok = await Promise.all(r.results.map(async (x) => { try { return surAbos(await dispo(cleDe(D.type, x.id))).length > 0; } catch { return false; } })); r.results = r.results.filter((_, i) => ok[i]); }
+    } else r = await tmdb(`/discover/${D.type}`, p);
     if (!z.isConnected) return;
     let res = r.results.map((x) => versTitre(x, D.type));
     res.forEach((t) => { if (!S.titres.has(t.key)) S.titres.set(t.key, t); });
     if (D.masquer) res = res.filter((t) => !vuParQuelquun(t.key));
-    nb.textContent = `${r.total_results.toLocaleString("fr-FR")} résultat${r.total_results > 1 ? "s" : ""}${D.personne ? " avec " + D.personne.nom : ""}${D.masquer ? " (déjà vus masqués)" : ""}`;
+    nb.textContent = D.titre ? `Recherche « ${D.titre} »${D.abos && abosIds().length ? " sur vos abonnements" : ""}${D.masquer ? " (déjà vus masqués)" : ""}` : `${r.total_results.toLocaleString("fr-FR")} résultat${r.total_results > 1 ? "s" : ""}${D.personne ? " avec " + D.personne.nom : ""}${D.masquer ? " (déjà vus masqués)" : ""}`;
     const html = res.map((t) => affiche(S.titres.get(t.key) || t)).join("");
     if (ajout) z.insertAdjacentHTML("beforeend", html); else z.innerHTML = html || `<p class="discret">Rien avec ces filtres.</p>`;
     plus.hidden = r.page >= r.total_pages;
@@ -552,7 +571,8 @@ function vueImport() {
     return;
   }
   if (I.etape === "recherche") {
-    $app.innerHTML = `<div class="contenu"><h1>Recherche des titres</h1><p class="discret" id="pr">${I.fait} / ${I.groupes.length}</p><div class="progres"><i id="bar" style="width:${Math.round(100 * I.fait / Math.max(1, I.groupes.length))}%"></i></div><p class="discret">Gardez cette page ouverte. Comptez environ une minute pour 200 titres.</p></div>`;
+    $app.innerHTML = `<div class="contenu"><h1>Recherche des titres</h1><p class="discret" id="pr">${I.fait} / ${I.groupes.length}</p><div class="progres"><i id="bar" style="width:${Math.round(100 * I.fait / Math.max(1, I.groupes.length))}%"></i></div><p class="discret">Gardez cette page ouverte. Comptez environ une minute pour 200 titres.</p><button class="btn2" id="stop">Arrêter et vérifier ce qui est trouvé</button></div>`;
+    document.getElementById("stop").onclick = () => { I.stop = true; };
     return;
   }
   if (I.etape === "verif") {
@@ -591,9 +611,10 @@ async function rechercherImport() {
       g.sur = !!exact && (!g.annee || exact.annee === String(g.annee));
     } catch (e) { if (e.message === "cle") throw e; g.candidats = []; g.choix = null; g.sur = false; }
   };
-  const travail = async () => { while (i < I.groupes.length) { const g = I.groupes[i++]; await un(g); I.fait++; const b = document.getElementById("bar"); if (b) { b.style.width = Math.round(100 * I.fait / I.groupes.length) + "%"; document.getElementById("pr").textContent = `${I.fait} / ${I.groupes.length}`; } } };
+  const travail = async () => { while (i < I.groupes.length && !I.stop) { const g = I.groupes[i++]; await un(g); I.fait++; const b = document.getElementById("bar"); if (b) { b.style.width = Math.round(100 * I.fait / I.groupes.length) + "%"; document.getElementById("pr").textContent = `${I.fait} / ${I.groupes.length}`; } } };
   try { await Promise.all([travail(), travail(), travail(), travail()]); }
   catch (e) { $app.innerHTML = `<div class="contenu">${erreurTmdb(e)}</div>`; return; }
+  if (I.stop) I.groupes = I.groupes.filter((g) => g.candidats);
   I.etape = "verif"; if (route().v === "import") vueImport();
 }
 async function ecrireImport() {
