@@ -598,7 +598,7 @@ async function rechercherImport() {
 }
 async function ecrireImport() {
   const I = S.imp;
-  const ops = []; const titres = new Map();
+  const ops = []; const titres = new Map(); const parVu = new Map();
   let nbVus = 0;
   for (const g of I.groupes) {
     if (!g.choix) continue;
@@ -611,7 +611,9 @@ async function ecrireImport() {
       const date = g.date && (!ex.vuLe || g.date > ex.vuLe) ? g.date : ex.vuLe || g.date || null;
       if (date) data.vuLe = date;
       if (t.type === "tv") { const s = Math.max(ex.derniereSaison || 0, g.saison || 0); if (s) data.derniereSaison = s; }
-      ops.push([doc(db, "films_users", uid, "vus", t.key), data]); nbVus++;
+      const cv = uid + "|" + t.key; const avant = parVu.get(cv);
+      if (avant) { if (data.vuLe && (!avant.vuLe || data.vuLe > avant.vuLe)) avant.vuLe = data.vuLe; if (data.derniereSaison > (avant.derniereSaison || 0)) avant.derniereSaison = data.derniereSaison; }
+      else { parVu.set(cv, data); ops.push([doc(db, "films_users", uid, "vus", t.key), data]); nbVus++; }
     }
   }
   for (const t of titres.values()) { if (S.titres.get(t.key)?.genres) continue; const o = { ...t }; delete o.key; o.majLe = serverTimestamp(); ops.push([doc(db, "films_titres", t.key), o]); S.titres.set(t.key, { ...(S.titres.get(t.key) || {}), ...t }); }
