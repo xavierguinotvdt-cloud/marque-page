@@ -109,5 +109,17 @@ service cloud.firestore {
       allow create: if membre() && request.resource.data.envoye == false
         && (famille() || (request.resource.data.versRole == 'famille' && !('vers' in request.resource.data)));
     }
+
+    // ---------- Nos séances (films et séries), réservé à ses membres ----------
+    function filmsMembre() { return connecte() && exists(/databases/$(database)/documents/films_membres/$(request.auth.uid)); }
+    match /films_membres/{uid} {
+      allow read: if filmsMembre() || admin() || (connecte() && request.auth.uid == uid);
+      allow create: if admin() || (emailAdmin() && request.auth.uid == uid);
+      allow update, delete: if admin();
+    }
+    match /films_config/{d} { allow read, write: if filmsMembre(); }
+    match /films_titres/{k} { allow read, write: if filmsMembre(); }
+    match /films_communs/{k} { allow read, write: if filmsMembre(); }
+    match /films_users/{uid}/{liste}/{k} { allow read, write: if filmsMembre() && liste in ['vus', 'envies']; }
   }
 }
