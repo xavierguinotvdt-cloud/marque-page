@@ -300,28 +300,38 @@ function nouvellesSaisons() {
   return res.sort((x, y) => (y.tri || "").localeCompare(x.tri || ""));
 }
 // suggestions à partir des titres notés 8 ou plus, disponibles sur vos abonnements
-async function remplirReco() {
-  const bloc = document.getElementById("reco-bloc"); if (!bloc) return;
+async function suggestions() {
   const aimes = [];
   for (const m of S.membres) for (const [k, v] of (S.vus[m.uid] || new Map())) if ((v.note || 0) >= 8) aimes.push({ k, v });
-  if (!aimes.length) return;
-  aimes.sort((a, b) => (b.v.vuLe || "").localeCompare(a.v.vuLe || ""));
-  const sources = [...new Set(aimes.map((x) => x.k))].slice(0, 4);
-  const cache = lsGet("ns-reco");
-  let liste;
-  if (cache && cache.t > Date.now() - 864e5 && cache.src === sources.join(",")) liste = cache.l;
-  else {
-    const vus = new Set(); for (const m of S.membres) for (const k of (S.vus[m.uid] || new Map()).keys()) vus.add(k);
-    const cand = new Map();
-    await Promise.all(sources.map(async (k) => { const { type, id } = deCle(k); try { const r = await tmdb(`/${type}/${id}/recommendations`); r.results.slice(0, 12).forEach((x) => { const t = versTitre(x, type); if (!vus.has(t.key) && !cand.has(t.key)) cand.set(t.key, t); }); } catch { } }));
-    const ok = [];
-    await Promise.all([...cand.values()].slice(0, 30).map(async (t) => { try { const a = surAbos(await dispo(t.key)); if (a.length) ok.push({ ...t, badge: a[0].provider_name }); } catch { } }));
-    liste = ok.sort((a, b) => (b.note || 0) - (a.note || 0)).slice(0, 12);
-    lsSet("ns-reco", { t: Date.now(), src: sources.join(","), l: liste });
-  }
-  if (!bloc.isConnected || !liste.length) return;
+  if (!aimes.length) return [];
+  aimes.sort((a, b) => (b.v.note - a.v.note) || (b.v.vuLe || "").localeCompare(a.v.vuLe || ""));
+  const sources = [...new Set(aimes.map((x) => x.k))].slice(0, 6);
+  const cache = lsGet("ns-reco2");
+  if (cache && cache.t > Date.now() - 864e5 && cache.src === sources.join(",")) return cache.g;
+  const vus = new Set(); for (const m of S.membres) for (const k of (S.vus[m.uid] || new Map()).keys()) vus.add(k);
+  const deja = new Set();
+  const groupes = await Promise.all(sources.map(async (k) => {
+    const { type, id } = deCle(k);
+    try {
+      const r = await tmdb(`/${type}/${id}/recommendations`);
+      const cand = r.results.slice(0, 15).map((x) => versTitre(x, type)).filter((t) => !vus.has(t.key));
+      const ok = [];
+      await Promise.all(cand.map(async (t) => { try { const a = surAbos(await dispo(t.key)); if (a.length) ok.push({ ...t, badge: a[0].provider_name }); } catch { } }));
+      return { src: k, srcTitre: S.titres.get(k)?.titre || "", items: ok.sort((a, b) => (b.note || 0) - (a.note || 0)) };
+    } catch { return { src: k, items: [] }; }
+  }));
+  // un même titre n'est proposé qu'une fois
+  const g = groupes.map((x) => ({ ...x, items: x.items.filter((t) => !deja.has(t.key) && deja.add(t.key)).slice(0, 6) })).filter((x) => x.items.length);
+  lsSet("ns-reco2", { t: Date.now(), src: sources.join(","), g });
+  return g;
+}
+async function remplirReco() {
+  const bloc = document.getElementById("reco-bloc"); if (!bloc) return;
+  const g = await suggestions();
+  if (!bloc.isConnected || !g.length) return;
+  const liste = g.flatMap((x) => x.items).sort((a, b) => (b.note || 0) - (a.note || 0)).slice(0, 12);
   liste.forEach((t) => { if (!S.titres.has(t.key)) S.titres.set(t.key, t); });
-  document.getElementById("reco-pourquoi").textContent = "D'après " + sources.map((k) => S.titres.get(k)?.titre).filter(Boolean).join(", ") + ".";
+  document.getElementById("reco-pourquoi").textContent = "D'après " + g.slice(0, 4).map((x) => x.srcTitre).filter(Boolean).join(", ") + ".";
   document.getElementById("reco").innerHTML = liste.map((t) => affiche(t, { badge: t.badge })).join("");
   bloc.hidden = false;
 }
@@ -569,11 +579,21 @@ function vueSoir() {
     <p class="discret">Tirage parmi vos envies (communes et personnelles) disponibles sur vos abonnements, pas encore vues.</p>
     <div class="puces"><button class="puce ${O.type === "movie" ? "on" : ""}" data-t="movie">Film</button><button class="puce ${O.type === "tv" ? "on" : ""}" data-t="tv">Série</button><button class="puce ${O.type === "" ? "on" : ""}" data-t="">Peu importe</button>
     <button class="puce ${O.court ? "on" : ""}" id="court">Moins de 2 h</button>${deux ? `<button class="puce ${O.qui === "deux" ? "on" : ""}" id="qui">${O.qui === "deux" ? "Pas vu de nous deux" : "Pas vu par moi"}</button>` : ""}</div>
-    ${sansCle()}<div id="tir"></div></div>`;
+    ${sansCle()}<div id="tir"></div><div id="soir-reco" style="display:flex;flex-direction:column;gap:14px;margin-top:8px"></div></div>`;
   $app.querySelectorAll("[data-t]").forEach((b) => b.onclick = () => { O.type = b.dataset.t; O.tirage = null; vueSoir(); });
   document.getElementById("court").onclick = () => { O.court = !O.court; O.tirage = null; vueSoir(); };
   const q = document.getElementById("qui"); if (q) q.onclick = () => { O.qui = O.qui === "deux" ? "moi" : "deux"; O.tirage = null; vueSoir(); };
   tirer();
+  if (S.reglages.tmdb) soirReco();
+}
+async function soirReco() {
+  const z = document.getElementById("soir-reco"); if (!z) return;
+  const O = S.soir; const qui = O.qui === "deux" ? S.membres : [S.moi];
+  const g = (await suggestions()).map((x) => ({ ...x, items: x.items.filter((t) => (!O.type || t.type === O.type) && !qui.some((m) => estVuPar(m.uid, t.key))).slice(0, 4) })).filter((x) => x.items.length).slice(0, 3);
+  if (!z.isConnected) return;
+  if (!g.length) { z.innerHTML = Object.values(S.vus).some((m) => [...m.values()].some((v) => (v.note || 0) >= 8)) ? "" : `<p class="discret">Notez 8 ou plus les titres que vous avez adorés : l'appli vous proposera ici des titres du même genre, disponibles sur vos abonnements.</p>`; return; }
+  g.forEach((x) => x.items.forEach((t) => { if (!S.titres.has(t.key)) S.titres.set(t.key, t); }));
+  z.innerHTML = g.map((x) => `<section style="display:flex;flex-direction:column;gap:8px"><h2>Puisque vous avez aimé <a href="#/t/${esc(x.src)}">${esc(x.srcTitre || S.titres.get(x.src)?.titre || "?")}</a>, vous pourriez aimer…</h2><div class="rang">${x.items.map((t) => affiche(t, { badge: t.badge })).join("")}</div></section>`).join("");
 }
 async function tirer() {
   const O = S.soir; const z = document.getElementById("tir"); if (!z || !S.reglages.tmdb) return;
