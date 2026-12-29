@@ -2,21 +2,13 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0e0c0b">
-<title>Nos séances</title>
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nos séances a déménagé</title>
+<meta http-equiv="refresh" content="0; url=https://xavierguinotvdt-cloud.github.io/nos-seances/">
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.getRegistrations().then((rs) => rs.forEach((r) => { if (r.scope.endsWith("/films/")) r.unregister(); }));
+location.replace("https://xavierguinotvdt-cloud.github.io/nos-seances/" + location.hash);</script>
 </head>
-<body>
-<main id="app"><div class="contenu"><p class="discret">Chargement…</p></div></main>
-<nav id="nav" hidden></nav>
-<div id="toast" role="status" hidden></div>
-<script type="module" src="app.js"></script>
-<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");</script>
+<body style="background:#0e0c0b;color:#f3ece2;font-family:system-ui,sans-serif;padding:40px">
+<p>Nos séances a une nouvelle adresse : <a style="color:#d9a441" href="https://xavierguinotvdt-cloud.github.io/nos-seances/">xavierguinotvdt-cloud.github.io/nos-seances</a></p>
 </body>
 </html>
