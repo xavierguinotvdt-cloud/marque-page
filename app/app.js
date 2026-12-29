@@ -520,6 +520,7 @@ function couverture(l, taille = "") {
 }
 function vueCatalogue(r) {
   nav("catalogue");
+  if (r && r.p && TRIS.some(([k]) => k === r.p.get("tri"))) { S.tri = r.p.get("tri"); try { localStorage.setItem("tri", S.tri); } catch { /* rien */ } S.auteurSel = null; S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   if (r && r.p && r.p.get("auteur") !== null) { S.auteurSel = r.p.get("auteur"); S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   const cSel = S.auteurSel ? indexAuteurs().find((c) => c.id === S.auteurSel) : null; if (!cSel) S.auteurSel = null;
   const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer"] : ["Tous", "Disponibles"];
@@ -1369,6 +1370,10 @@ async function vueStats() {
   const lignesAnnees = [...(avant ? [{ label: "Avant 1900", n: avant }] : []), ...decennies.map(([d, n]) => ({ label: `${d}–${d + 9}`, n }))];
   const mediane = annees.length ? annees[Math.floor(annees.length / 2)] : null;
   const plusAncien = livres.filter((l) => parseInt(l.year) === annees[0])[0], plusRecent = livres.filter((l) => parseInt(l.year) === annees[annees.length - 1])[0];
+  // genres
+  const gen = new Map(); livres.forEach((l) => { if (l.genre) gen.set(l.genre, (gen.get(l.genre) || 0) + 1); });
+  const genres = [...gen.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "fr"));
+  const sansGenre = livres.filter((l) => !l.genre).length;
   // couleurs de tranche
   const coul = new Map(); L.forEach((l) => { if (l.colorName) { const k = l.colorName; const c = coul.get(k) || { n: 0, hex: l.color }; c.n++; coul.set(k, c); } });
   const couleurs = [...coul.entries()].sort((a, b) => b[1].n - a[1].n);
@@ -1401,6 +1406,7 @@ async function vueStats() {
     <div class="grille2">${chiffre(L.length, "titres", `${vol} volumes${L.filter((l) => (l.copies || 1) > 1).length ? ` · ${L.filter((l) => (l.copies || 1) > 1).length} en plusieurs exemplaires` : ""}`)}${chiffre(auteurs.length, "auteurs", `${seuls} avec un seul livre`)}${chiffre(pct(ranges, L.length) + " %", "rangés", `${ranges} rangés · ${L.length - ranges} à ranger`)}${chiffre(pct(couv, L.length) + " %", "avec couverture", `${couv} sur ${L.length}`)}${chiffre(pretes.length, "prêtés en ce moment", enRetard.length ? `dont ${enRetard.length} depuis plus de ${RAPPEL_JOURS} jours` : "aucun en retard")}${chiffre(totalLus, "livres lus", "par au moins un membre de la famille")}</div>
     ${L.filter((l) => l.toIdentify || l.confirmTitle || l.confirmYear).length ? `<a class="carte" href="#/catalogue" style="color:#6b4a22;background:#fbe7b5;border-color:#e8cf8f">${L.filter((l) => l.toIdentify).length} livre(s) à identifier · ${L.filter((l) => l.confirmTitle || l.confirmYear).length} fiche(s) à confirmer (filtre « À confirmer »)</a>` : ""}
     ${sec("Auteurs les plus présents", barres(auteurs.slice(0, 12).map(([a, n]) => ({ label: a, n }))))}
+    ${sec("Genres", genres.length ? `<div class="petit doux">${genres.length} genre${genres.length > 1 ? "s" : ""}${sansGenre ? ` · ${sansGenre} livre${sansGenre > 1 ? "s" : ""} sans genre` : ""}</div>${barres(genres.map(([g, n]) => ({ label: g, n })))}<a class="btn pointille" href="#/catalogue?tri=genre">Voir les livres par genre</a>` : vide("Aucun genre renseigné : importez-les depuis l'administration ou saisissez-les dans la fiche des livres."))}
     ${sec("Années de parution", annees.length ? `<div class="petit doux">${annees.length} livres datés · le plus ancien : <b>${esc(plusAncien?.title || "")}</b> (${annees[0]}) · le plus récent : <b>${esc(plusRecent?.title || "")}</b> (${annees[annees.length - 1]}) · année médiane : ${mediane}</div>${barres(lignesAnnees, { large: "90px" })}` : vide("Aucune date renseignée."))}
     ${sec("Couleurs des tranches", couleurs.length ? barres([...couleurs.slice(0, 12).map(([c, x]) => ({ label: c, n: x.n, couleur: x.hex || "#9a6b3a" })), ...(couleurs.length > 12 ? [{ label: `Autres (${couleurs.length - 12} couleurs)`, n: couleurs.slice(12).reduce((t, [, x]) => t + x.n, 0), couleur: "#9a6b3a" }] : [])]) : vide("Pas de couleur renseignée."))}
     ${sec("Rangement", `${barres(portes, { large: "80px" })}${pleine && pleine.n ? `<div class="petit doux">Étagère la plus remplie : <b>${pleine.label}</b> (${pleine.n} livres)</div>` : ""}<a class="btn pointille" href="#/plan">Voir le plan</a>`)}
