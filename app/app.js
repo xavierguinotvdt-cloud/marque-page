@@ -30,6 +30,9 @@ const dateFr = (t) => { if (!t) return ""; const d = t.toDate ? t.toDate() : typ
 const encre = (hex) => { if (!hex || hex.length < 7) return "#2b2420"; const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16); return (0.299 * r + 0.587 * g + 0.114 * b) > 150 ? "#2b2420" : "#f5efe2"; };
 const fond = (l) => l.color || "#efe7d6";
 const place = (l) => l.place ? `${l.place.porte}-${l.place.etagere}` : "À ranger";
+// livre sorti de la bibliothèque sans être prêté (lu dans une chambre, posé au bureau…)
+const LIEUX = ["Chambre", "Bureau", "Salon", "Cuisine", "Voiture", "Vacances"];
+const sortiTexte = (l) => l.sorti ? `${l.sorti.lieu || "Sorti"}${l.sorti.nom ? " (" + l.sorti.nom + ")" : ""}` : "";
 const placeLongue = (l) => l.place ? `${PLAN.piece} · Porte ${l.place.porte} · Étagère ${l.place.etagere}` : "Pas encore rangé";
 function toast(msg) { const t = document.getElementById("toast"); t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), 3200); }
 function code(n = 20) { const a = "abcdefghjkmnpqrstuvwxyz23456789"; let s = ""; const r = crypto.getRandomValues(new Uint32Array(n)); for (const x of r) s += a[x % a.length]; return s; }
@@ -354,7 +357,7 @@ function chercherLivres(q) {
 }
 function corpsCherche(q) {
   const fam = estFamille(), res = chercherLivres(q);
-  const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
+  const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.sorti && fam ? "Sorti : " + esc(sortiTexte(l)) : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
   if (!norm(q)) return `<div class="doux" style="font-style:italic;text-align:center;padding:20px 0">Tapez un titre ou un auteur : la réponse s'affiche aussitôt.</div>`;
   if (res.length) return `<div class="reponse"><h1>Oui, on l'a.</h1><div class="doux">${res.length} livre${res.length > 1 ? "s répondent" : " répond"} à « ${esc(q.trim())} »</div></div>
     <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
@@ -516,14 +519,14 @@ function couverture(l, taille = "") {
   const img = l.couverture === "fs" ? `<img data-couv="${esc(l.id)}" data-v="${esc(l.couvV || 0)}" alt="" ${couvCache.has(l.id + ":" + (l.couvV || 0)) ? `src="${couvCache.get(l.id + ":" + (l.couvV || 0))}"` : 'style="opacity:0"'}>`
     : l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
   const lit = S.profil && (S.lectures[S.profil.uid] || {})[l.id] === "en_cours";
-  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${lit ? `<span class="ruban" style="background:${esc(maCouleur())}" title="Vous le lisez"></span>` : ""}${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomsCourts(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : ""}</div>`;
+  return `<div class="couv" style="background:${esc(fond(l))};color:${encre(fond(l))};${taille}">${lit ? `<span class="ruban" style="background:${esc(maCouleur())}" title="Vous le lisez"></span>` : ""}${img}<div class="t">${esc(l.title)}</div><div class="a">${esc(nomsCourts(l.author))}</div>${l.pret ? '<div class="etiq">PRÊTÉ</div>' : l.sorti && estFamille() ? '<div class="etiq">SORTI</div>' : ""}</div>`;
 }
 function vueCatalogue(r) {
   nav("catalogue");
   if (r && r.p && TRIS.some(([k]) => k === r.p.get("tri"))) { S.tri = r.p.get("tri"); try { localStorage.setItem("tri", S.tri); } catch { /* rien */ } S.auteurSel = null; S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   if (r && r.p && r.p.get("auteur") !== null) { S.auteurSel = r.p.get("auteur"); S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   const cSel = S.auteurSel ? indexAuteurs().find((c) => c.id === S.auteurSel) : null; if (!cSel) S.auteurSel = null;
-  const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer", "Sans couverture"] : ["Tous", "Disponibles"];
+  const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "Sortis", "À ranger", "À confirmer", "Sans couverture"] : ["Tous", "Disponibles"];
   if (!filtres.includes(S.filtre)) S.filtre = "Tous";
   const tous = [...S.livres.values()];
   const corps = () => {
@@ -533,6 +536,7 @@ function vueCatalogue(r) {
       if (q && !norm(l.title + " " + l.author + " " + (l.colorName || "")).includes(q)) return false;
       if (S.filtre === "Disponibles") return !l.pret;
       if (S.filtre === "Prêtés") return !!l.pret;
+      if (S.filtre === "Sortis") return !!l.sorti && !l.pret;
       if (S.filtre === "À ranger") return !l.place;
       if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
       if (S.filtre === "Sans couverture") return !l.couverture;
@@ -579,7 +583,7 @@ async function vueLivre(r) {
       ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div>
     <section id="resume">${l.resume ? blocResume(l) : fam && (l.resumeRecherche || 0) < 2 && !l.toIdentify ? '<div class="mini doux">Recherche du résumé…</div>' : ""}</section>
     <div class="fil">
-      <div><span class="k">Statut</span><span>${l.pret ? `Prêté${fam ? " à " + esc(l.pret.nom) : ""}` : "Disponible"}</span></div>
+      <div><span class="k">Statut</span><span>${l.pret ? `Prêté${fam ? " à " + esc(l.pret.nom) : ""}` : l.sorti && fam ? `Sorti de la bibliothèque : ${esc(sortiTexte(l))}` : "Disponible"}</span></div>
       <div><span class="k">Emplacement</span><span style="flex:1">${esc(placeLongue(l))}</span>${fam ? `<a href="#/ranger?livre=${l.id}">${l.place ? "Déplacer" : "Ranger"}</a>` : `<a href="#/plan">Plan</a>`}</div>
       ${fam ? `<div><span class="k">Signets</span><span id="signets" style="display:flex;flex-direction:column;gap:6px;flex:1"></span></div>` : ""}
       ${l.isbn ? `<div><span class="k">ISBN</span><span>${esc(l.isbn)}</span></div>` : ""}
@@ -620,8 +624,12 @@ async function vueLivre(r) {
       act.innerHTML = `<div class="carte"><div><b>Prêté à ${esc(l.pret.nom)}</b></div><div class="mini doux">Depuis le ${esc(dateFr(l.pret.depuis))} · rappel prévu le ${esc(dateFr(l.pret.echeance))}${l.pret.rappele ? " (envoyé)" : ""}</div><button class="btn" id="rendu">Marquer comme rendu</button></div>`;
       document.getElementById("rendu").onclick = () => rendre_livre(l);
     } else {
-      act.innerHTML = `<button class="btn plein" id="preter">Prêter ce livre</button><div id="formPret"></div>`;
+      act.innerHTML = `${l.sorti ? `<div class="carte"><div><b>Sorti de la bibliothèque : ${esc(sortiTexte(l))}</b></div><div class="mini doux">${l.sorti.depuis ? "Depuis le " + esc(dateFr(l.sorti.depuis)) + " · " : ""}${l.place ? "sa place : " + esc(placeLongue(l)) : "pas encore de place attribuée"}</div><button class="btn" id="remis">Remis en place</button></div>` : ""}
+        <button class="btn plein" id="preter">Prêter ce livre</button><div id="formPret"></div>
+        ${l.sorti ? "" : `<button class="btn" id="sortir">Sorti de la bibliothèque</button><div id="formSorti"></div>`}`;
       document.getElementById("preter").onclick = () => formulairePret(l);
+      const rm = document.getElementById("remis"); if (rm) rm.onclick = async () => { rm.disabled = true; await updateDoc(doc(db, "books", l.id), { sorti: deleteField() }); toast("Remis en place."); };
+      const so = document.getElementById("sortir"); if (so) so.onclick = () => formulaireSorti(l);
     }
   } else if (!l.pret) {
     act.innerHTML = maDemande ? `<div class="carte doux">Votre demande est en attente de réponse.</div>` : `<button class="btn plein" id="demander">Demander à emprunter</button>`;
@@ -711,6 +719,25 @@ async function chargerMarges(l) {
   zz.querySelectorAll("[data-supmarge]").forEach((b) => (b.onclick = async () => { b.disabled = true; await deleteDoc(doc(db, "books", l.id, "notes", b.dataset.supmarge)); chargerMarges(l); }));
   if (f) f.onsubmit = async (e) => { e.preventDefault(); const t = f.t.value.trim(); if (!t) return; f.querySelector("button").disabled = true; try { await addDoc(collection(db, "books", l.id, "notes"), { uid: S.profil.uid, nom: S.profil.nom, texte: t, le: serverTimestamp() }); f.t.value = ""; toast("Note ajoutée."); } catch (x) { toast("Non enregistré : " + x.message); } f.querySelector("button").disabled = false; chargerMarges(l); };
 }
+function formulaireSorti(l) {
+  const z = document.getElementById("formSorti"); if (!z) return;
+  const fam = S.membres.filter((m) => m.role !== "proche").sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
+  z.innerHTML = `<form class="carte" id="fSorti" style="gap:10px">
+    <label class="champ">Où est-il ?<input class="saisie" name="lieu" list="listeLieux" required placeholder="Chambre, bureau…" value="Chambre"></label>
+    <datalist id="listeLieux">${LIEUX.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>
+    <label class="champ">Qui l'a pris ?<select class="saisie" name="qui">${fam.map((m) => `<option value="${esc(m.uid)}" ${m.uid === S.profil.uid ? "selected" : ""}>${esc(m.nom)}</option>`).join("")}<option value="">Personne en particulier</option></select></label>
+    <div class="grille2"><button class="btn plein" type="submit">Enregistrer</button><button class="btn" type="button" id="annSorti">Annuler</button></div></form>`;
+  document.getElementById("annSorti").onclick = () => { z.innerHTML = ""; };
+  const f = document.getElementById("fSorti");
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const m = fam.find((x) => x.uid === f.qui.value);
+    const lieu = f.lieu.value.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (!lieu) return;
+    await updateDoc(doc(db, "books", l.id), { sorti: { lieu: lieu.charAt(0).toUpperCase() + lieu.slice(1), uid: m ? m.uid : null, nom: m ? m.nom : null, depuis: serverTimestamp() } });
+    toast("C'est noté.");
+  };
+}
 function formulairePret(l) {
   const autres = S.membres.filter((m) => m.uid !== S.profil.uid).sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
   const z = document.getElementById("formPret");
@@ -730,7 +757,7 @@ function formulairePret(l) {
 }
 async function enregistrerPret(l, qui, demandeId) {
   const echeance = Timestamp.fromDate(new Date(Date.now() + RAPPEL_JOURS * 864e5));
-  await updateDoc(doc(db, "books", l.id), { pret: { ...qui, depuis: serverTimestamp(), echeance, rappele: false, par: S.profil.nom, demandeId: demandeId || null } });
+  await updateDoc(doc(db, "books", l.id), { pret: { ...qui, depuis: serverTimestamp(), echeance, rappele: false, par: S.profil.nom, demandeId: demandeId || null }, sorti: deleteField() });
 }
 async function rendre_livre(l) {
   const p = l.pret || {};
@@ -1248,7 +1275,7 @@ function lignesInventaire() {
 function exporterCsv() {
   const col = ["Titre", "Auteur", "Année", "Exemplaires", "Emplacement", "Statut", "ISBN", "Couleur de tranche", "Observations"];
   const cel = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const lignes = lignesInventaire().map((l) => [l.title, l.author, l.year, l.copies || 1, l.place ? `${PLAN.piece} ${l.place.porte}-${l.place.etagere}` : "À ranger", l.pret ? "Prêté à " + l.pret.nom : "Disponible", l.isbn, l.colorName, l.notes].map(cel).join(";"));
+  const lignes = lignesInventaire().map((l) => [l.title, l.author, l.year, l.copies || 1, l.place ? `${PLAN.piece} ${l.place.porte}-${l.place.etagere}` : "À ranger", l.pret ? "Prêté à " + l.pret.nom : l.sorti ? "Sorti : " + sortiTexte(l) : "Disponible", l.isbn, l.colorName, l.notes].map(cel).join(";"));
   const blob = new Blob(["\ufeff" + [col.map(cel).join(";"), ...lignes].join("\r\n")], { type: "text/csv;charset=utf-8" });
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `inventaire-bibliotheque-${new Date().toISOString().slice(0, 10)}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
