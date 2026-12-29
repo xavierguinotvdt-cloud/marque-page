@@ -12,7 +12,7 @@ const db = getFirestore(fb);
 const S = {
   user: null, profil: null, livres: new Map(), membres: [], lectures: {}, envies: [],
   demandes: [], filtre: "Tous", q: "", porte: "B", etagere: 3, ongletMoi: "en_cours", vueMembre: null,
-  scanMode: "verifier", scanRes: null, rangerQ: "", unsub: [], tri: (() => { try { return localStorage.getItem("tri") || "auteur"; } catch { return "auteur"; } })()
+  scanMode: "verifier", scanRes: null, rangerQ: "", unsub: [], empruntes: [], tri: (() => { try { return localStorage.getItem("tri") || "auteur"; } catch { return "auteur"; } })()
 };
 const estFamille = () => S.profil && (S.profil.role === "admin" || S.profil.role === "famille");
 const estAdmin = () => S.profil && S.profil.role === "admin";
@@ -89,7 +89,10 @@ function ecouter() {
   S.unsub.push(onSnapshot(collection(db, "users"), (qs) => { S.membres = qs.docs.map((d) => ({ uid: d.id, ...d.data() })); rendre(); }, erreurLecture));
   const qd = estFamille() ? query(collection(db, "requests"), where("statut", "==", "en_attente")) : query(collection(db, "requests"), where("uid", "==", S.profil.uid));
   S.unsub.push(onSnapshot(qd, (qs) => { S.demandes = qs.docs.map((d) => ({ id: d.id, ...d.data() })); rendre(); }, erreurLecture));
-  if (estFamille()) chargerLectures(S.profil.uid);
+  if (estFamille()) {
+    chargerLectures(S.profil.uid);
+    S.unsub.push(onSnapshot(collection(db, "borrowed"), (qs) => { S.empruntes = qs.docs.map((d) => ({ id: d.id, ...d.data() })); rendre(); }, erreurLecture));
+  }
 }
 function erreurLecture(e) { console.error(e); toast("Lecture refusée : " + e.code); }
 async function chargerLectures(uid) {
@@ -350,6 +353,59 @@ function vueSommaire() {
   const sv = document.getElementById("scanv"); if (sv) sv.onclick = () => { S.scanMode = "verifier"; S.scanRes = null; };
 }
 
+// ---------- livres qu'on nous prête ----------
+const msDe = (t) => (!t ? 0 : t.toMillis ? t.toMillis() : typeof t.seconds === "number" ? t.seconds * 1000 : new Date(t).getTime() || 0);
+const versDate = (v) => (v ? Timestamp.fromDate(new Date(v + "T12:00:00")) : null);
+const versChamp = (t) => { const m = msDe(t); if (!m) return ""; const d = new Date(m); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+function empruntsCherche(q) {
+  const mots = norm(q).split(" ").filter(Boolean); if (!mots.length) return [];
+  return S.empruntes.filter((e) => { const h = norm((e.titre || "") + " " + (e.auteur || "")); return mots.every((m) => h.includes(m)); }).sort((a, b) => msDe(b.depuis) - msDe(a.depuis));
+}
+function empruntParInfo(info) {
+  const isbn = String(info.isbn || "").replace(/[^0-9X]/gi, "");
+  return S.empruntes.find((e) => (isbn && String(e.isbn || "") === isbn) || (info.title && norm(e.titre) === norm(info.title)));
+}
+function periodeEmprunt(e) {
+  const debut = e.depuis ? `du ${dateFr(e.depuis)}` : "";
+  if (e.renduLe) return `${debut} au ${dateFr(e.renduLe)} (rendu)`.trim();
+  return `${debut}${e.retour ? ` · à rendre le ${dateFr(e.retour)}` : ""} · encore chez nous`.replace(/^ · /, "");
+}
+const qui_emprunt = (e) => `prêté par ${e.preteur || "?"}${e.nom ? ` à ${e.nom}` : ""}`;
+function blocEmprunts(liste) {
+  if (!liste.length) return "";
+  return `<section class="carte" style="background:#eef0e4;border-color:#cfd5b8"><div><b>On nous l'a prêté${liste.length > 1 ? " (" + liste.length + " fois)" : ""}</b></div>${liste.map((e) => `<div class="petit"><i>${esc(e.titre)}</i>${e.auteur ? " · " + esc(nomAuteur(e.auteur)) : ""}<br><span class="doux">${esc(qui_emprunt(e))}, ${esc(periodeEmprunt(e))}${e.lu ? " · lu" : ""}${e.note ? " · " + "★".repeat(e.note) : ""}</span></div>`).join("")}<a class="btn" href="#/prets">Voir les livres qu'on nous prête</a></section>`;
+}
+function formulaireEmprunt(z, e = {}, apres) {
+  const fam = S.membres.filter((m) => m.role !== "proche").sort((a, b) => a.nom.localeCompare(b.nom, "fr"));
+  const aujourd = versChamp(new Date());
+  z.innerHTML = `<form class="carte" id="fEmp" style="gap:10px">
+    <label class="champ">Titre<input class="saisie" name="titre" required value="${esc(e.titre || "")}"></label>
+    <label class="champ">Auteur (Nom, Prénom)<input class="saisie" name="auteur" value="${esc(e.auteur || "")}"></label>
+    <label class="champ">Prêté par<input class="saisie" name="preteur" required placeholder="Nom de la personne" value="${esc(e.preteur || "")}"></label>
+    <label class="champ">À qui<select class="saisie" name="qui">${fam.map((m) => `<option value="${esc(m.uid)}" ${(e.uid ? e.uid === m.uid : m.uid === S.profil.uid) ? "selected" : ""}>${esc(m.nom)}</option>`).join("")}<option value="" ${e.id && !e.uid ? "selected" : ""}>Toute la famille</option></select></label>
+    <div class="grille2"><label class="champ">Depuis le<input class="saisie" type="date" name="depuis" required value="${esc(versChamp(e.depuis) || aujourd)}"></label><label class="champ">À rendre le<input class="saisie" type="date" name="retour" value="${esc(versChamp(e.retour))}"></label></div>
+    ${e.id ? `<label class="champ">Rendu le<input class="saisie" type="date" name="rendu" value="${esc(versChamp(e.renduLe))}"></label>` : ""}
+    <label class="ligne petit"><input type="checkbox" name="lu" ${e.lu ? "checked" : ""} style="width:20px;height:20px"> Lu</label>
+    <div class="champ">Note<div class="ligne" style="gap:0" id="notesEmp">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-n="${n}" aria-label="${n} étoile${n > 1 ? "s" : ""}" style="background:none;border:0;padding:0;width:34px;min-height:44px;font-size:24px;color:#8e2a23;cursor:pointer">${(e.note || 0) >= n ? "★" : "☆"}</button>`).join("")}</div></div>
+    <label class="champ">Notre avis<textarea class="saisie" name="avis">${esc(e.avis || "")}</textarea></label>
+    <input type="hidden" name="isbn" value="${esc(e.isbn || "")}">
+    <div class="grille2"><button class="btn plein" type="submit">Enregistrer</button><button class="btn" type="button" id="annEmp">Annuler</button></div>
+    ${e.id ? `<button class="btn danger" type="button" id="supEmp">Supprimer</button>` : ""}</form>`;
+  let note = e.note || 0;
+  const f = z.querySelector("#fEmp");
+  f.querySelectorAll("[data-n]").forEach((b) => (b.onclick = () => { const n = Number(b.dataset.n); note = note === n ? 0 : n; f.querySelectorAll("[data-n]").forEach((x) => (x.textContent = Number(x.dataset.n) <= note ? "★" : "☆")); }));
+  z.querySelector("#annEmp").onclick = () => { z.innerHTML = ""; };
+  const sp = z.querySelector("#supEmp"); if (sp) sp.onclick = async () => { if (confirm(`Supprimer « ${e.titre} » de la liste des livres qu'on nous a prêtés ?`)) { await deleteDoc(doc(db, "borrowed", e.id)); toast("Supprimé."); } };
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const m = fam.find((x) => x.uid === f.qui.value);
+    const d = { titre: f.titre.value.trim(), auteur: f.auteur.value.trim(), isbn: f.isbn.value || null, preteur: f.preteur.value.trim(), uid: m ? m.uid : null, nom: m ? m.nom : null, depuis: versDate(f.depuis.value), retour: versDate(f.retour.value), lu: f.lu.checked, note: note || null, avis: f.avis.value.trim() || null, majLe: serverTimestamp() };
+    if (e.id) { d.renduLe = versDate(f.rendu.value); await updateDoc(doc(db, "borrowed", e.id), d); }
+    else await addDoc(collection(db, "borrowed"), { ...d, renduLe: null, ajoutePar: S.profil.nom, creeLe: serverTimestamp() });
+    toast("C'est noté."); z.innerHTML = ""; if (apres) apres();
+  };
+}
+
 // ---------- « On l'a ? » : réponse immédiate ----------
 function chercherLivres(q) {
   const mots = norm(q).split(" ").filter(Boolean); if (!mots.length) return [];
@@ -359,10 +415,11 @@ function corpsCherche(q) {
   const fam = estFamille(), res = chercherLivres(q);
   const ligne = (l) => `<a class="rang" href="#/livre/${l.id}" style="flex-direction:column;align-items:stretch;gap:2px;padding:10px 0"><b style="font-style:italic;font-weight:500;font-size:20px">${esc(l.title)}</b><span class="ligne ecart petit"><span class="doux">${esc(nomAuteur(l.author))}${l.year ? " · " + esc(l.year) : ""}</span><span style="color:#8e2a23;white-space:nowrap">${l.pret ? "Prêté" : l.sorti && fam ? "Sorti : " + esc(sortiTexte(l)) : l.place ? `Porte ${esc(l.place.porte)} · ${esc(l.place.etagere)}` : "À ranger"}</span></span></a>`;
   if (!norm(q)) return `<div class="doux" style="font-style:italic;text-align:center;padding:20px 0">Tapez un titre ou un auteur : la réponse s'affiche aussitôt.</div>`;
+  const emp = fam ? blocEmprunts(empruntsCherche(q)) : "";
   if (res.length) return `<div class="reponse"><h1>Oui, on l'a.</h1><div class="doux">${res.length} livre${res.length > 1 ? "s répondent" : " répond"} à « ${esc(q.trim())} »</div></div>
-    <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
+    <div style="display:flex;flex-direction:column">${res.slice(0, 60).map(ligne).join("")}<div style="border-top:1px solid #cdbf9f"></div></div>${emp}${res.length > 60 ? `<div class="mini doux">… et ${res.length - 60} autres : précisez la recherche.</div>` : ""}
     ${fam ? `<div class="carte"><div style="font-style:italic">Ce n'est pas celui que vous cherchez ?</div><button class="btn" data-env="1">Ajouter « ${esc(q.trim())} » à mes envies</button></div>` : ""}`;
-  return `<div class="reponse"><h1>Pas chez nous.</h1><div class="doux">Aucun livre ne répond à « ${esc(q.trim())} »</div></div>${fam ? `<button class="btn plein" data-env="1">Ajouter « ${esc(q.trim())} » à mes envies</button>` : ""}`;
+  return `<div class="reponse"><h1>Pas chez nous.</h1><div class="doux">Aucun livre ne répond à « ${esc(q.trim())} »</div></div>${emp}${fam ? `<button class="btn plein" data-env="1">Ajouter « ${esc(q.trim())} » à mes envies</button>` : ""}`;
 }
 function majCherche(z) {
   if (!z) return; const q = S.q2 || ""; z.innerHTML = corpsCherche(q);
@@ -1076,7 +1133,9 @@ function afficherRes(info) {
     return;
   }
   if (S.scanMode === "verifier") {
-    z.innerHTML = `<section class="carte">${tete}<div style="background:#dfe8df;border-radius:10px;padding:10px 12px"><b>Pas encore chez nous.</b></div><div class="grille2"><button class="btn plein" id="env">Ajouter à mes envies</button><button class="btn" id="ajt">L'ajouter à notre bibliothèque</button></div></section>`;
+    const em = empruntParInfo(info);
+    z.innerHTML = `<section class="carte">${tete}<div style="background:#dfe8df;border-radius:10px;padding:10px 12px"><b>Pas encore chez nous.</b>${em ? `<br>Mais on nous l'a prêté : ${esc(qui_emprunt(em))}, ${esc(periodeEmprunt(em))}.` : ""}</div><div class="grille2"><button class="btn plein" id="env">Ajouter à mes envies</button><button class="btn" id="ajt">L'ajouter à notre bibliothèque</button></div><button class="btn" id="onprete">On nous le prête</button><div id="formEmpScan"></div></section>`;
+    document.getElementById("onprete").onclick = () => formulaireEmprunt(document.getElementById("formEmpScan"), { titre: info.title, auteur: info.author, isbn: String(info.isbn || "").replace(/[^0-9X]/gi, "") || null }, () => aller("#/prets"));
     document.getElementById("env").onclick = async () => { await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: info.title, auteur: info.author, isbn: info.isbn || null, creeLe: serverTimestamp() }); await chargerLectures(S.profil.uid); toast("Ajouté à vos envies."); };
     document.getElementById("ajt").onclick = () => { S.scanMode = "ajouter"; vueScan(); };
     return;
@@ -1109,7 +1168,15 @@ function vuePrets() {
     ${att.map((d) => { const l = S.livres.get(d.livreId); return `<section class="carte"><div><b>${esc(d.nom)}</b> aimerait emprunter <b>${esc(d.titre)}</b>.</div><div class="mini doux">Reçue le ${esc(dateFr(d.creeLe))}${l ? " · " + esc(placeLongue(l)) : ""}${l && l.pret ? " · actuellement prêté" : ""}</div><div class="grille2"><button class="btn plein" data-ok="${d.id}" ${!l || l.pret ? "disabled" : ""}>Accepter</button><button class="btn" data-non="${d.id}">Refuser</button></div></section>`; }).join("") || '<div class="doux petit">Aucune demande en attente.</div>'}
     <h2 style="margin-top:6px">Livres prêtés</h2>
     ${pretes.map((l) => `<section class="carte"><div class="ligne ecart" style="align-items:flex-start"><div><b>${esc(l.title)}</b><div class="petit doux">${esc(nomAuteur(l.author))} · prêté à ${esc(l.pret.nom)}</div></div>${l.pret.rappele ? '<span class="badge pret">Rappel envoyé</span>' : ""}</div><div class="mini doux">Depuis le ${esc(dateFr(l.pret.depuis))} · rappel le ${esc(dateFr(l.pret.echeance))}${l.pret.email ? "" : " · pas d'e-mail, pas de rappel"}</div><button class="btn" data-rendu="${l.id}">Marquer comme rendu</button></section>`).join("") || '<div class="doux petit">Aucun livre prêté.</div>'}
+    <h2 style="margin-top:6px">Qu'on nous a prêtés</h2>
+    <button class="btn plein" id="ajEmp">+ Un livre qu'on nous prête</button><div id="formEmp"></div>
+    ${(() => { const cours = S.empruntes.filter((e) => !e.renduLe).sort((a, b) => (msDe(a.retour) || 9e15) - (msDe(b.retour) || 9e15)), rendus = S.empruntes.filter((e) => e.renduLe).sort((a, b) => msDe(b.renduLe) - msDe(a.renduLe));
+      const carte = (e) => { const retard = !e.renduLe && e.retour && msDe(e.retour) < Date.now(); return `<section class="carte" data-emp="${e.id}"><div class="ligne ecart" style="align-items:flex-start"><div><b>${esc(e.titre)}</b><div class="petit doux">${e.auteur ? esc(nomAuteur(e.auteur)) + " · " : ""}${esc(qui_emprunt(e))}</div></div>${retard ? '<span class="badge pret">À rendre</span>' : e.lu ? '<span class="badge">Lu</span>' : ""}</div><div class="mini doux">${esc(periodeEmprunt(e))}${e.note ? " · " + "★".repeat(e.note) : ""}</div>${e.avis ? `<div class="petit" style="font-style:italic">${esc(e.avis)}</div>` : ""}<div class="grille2">${e.renduLe ? "" : `<button class="btn" data-renduemp="${e.id}">Rendu aujourd'hui</button>`}<button class="btn" data-modemp="${e.id}">Modifier</button></div><div id="z_${e.id}"></div></section>`; };
+      return (cours.map(carte).join("") || '<div class="doux petit">Aucun livre emprunté en ce moment.</div>') + (rendus.length ? `<details class="carte"><summary style="font-weight:700;cursor:pointer;min-height:30px">Déjà rendus (${rendus.length})</summary>${rendus.map(carte).join("")}</details>` : ""); })()}
     <a class="btn pointille" href="#/admin">+ Inviter un proche</a></div>`;
+  document.getElementById("ajEmp").onclick = () => formulaireEmprunt(document.getElementById("formEmp"));
+  $app.querySelectorAll("[data-renduemp]").forEach((b) => (b.onclick = async () => { b.disabled = true; await updateDoc(doc(db, "borrowed", b.dataset.renduemp), { renduLe: serverTimestamp() }); toast("Noté comme rendu."); }));
+  $app.querySelectorAll("[data-modemp]").forEach((b) => (b.onclick = () => formulaireEmprunt(document.getElementById("z_" + b.dataset.modemp), S.empruntes.find((x) => x.id === b.dataset.modemp))));
   $app.querySelectorAll("[data-ok]").forEach((b) => (b.onclick = async () => {
     b.disabled = true; const d = S.demandes.find((x) => x.id === b.dataset.ok); const l = S.livres.get(d.livreId);
     await enregistrerPret(l, { uid: d.uid, nom: d.nom, email: d.email || null }, d.id);

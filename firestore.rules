@@ -51,6 +51,11 @@ service cloud.firestore {
       allow delete: if famille();
     }
 
+    // Livres qu'on nous prête : réservés à la famille
+    match /borrowed/{emprunt} {
+      allow read, create, update, delete: if famille();
+    }
+
     // Livres : lus par tous les membres, gérés par la famille
     match /books/{livre} {
       allow read: if membre();
