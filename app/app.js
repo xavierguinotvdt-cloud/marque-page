@@ -488,7 +488,7 @@ async function traiterCodeSerie(brut) {
 
 // ---------- catalogue ----------
 const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
-const GENRES = ["Roman", "Policier, thriller", "Science-fiction", "Fantastique, épouvante", "Humour", "Bande dessinée", "Essai", "Histoire", "Biographie, témoignage", "Théâtre", "Poésie", "Jeunesse", "Beau livre, documentaire", "Cuisine", "Pratique"];
+const GENRES = ["Roman", "Policier, thriller", "Science-fiction", "Fantastique, épouvante", "Nouvelles", "Humour", "Bande dessinée", "Essai", "Philosophie", "Histoire", "Biographie, témoignage", "Théâtre", "Poésie", "Musique", "Jeunesse", "Documentaire", "Cuisine", "Pratique"];
 const titreTri = (t) => norm(t).replace(/^(le|la|les|l|un|une|the) /, "");
 const anneeDe = (l) => { const m = String(l.year || "").match(/\d{4}/); return m ? Number(m[0]) : null; };
 const TRIS = [["titre", "Titre"], ["auteur", "Auteur"], ["annee", "Année"], ["genre", "Genre"]];
@@ -1193,10 +1193,13 @@ async function vueAdmin() {
     const f = e.target.files[0]; if (!f) return;
     const dire = (m) => { S.impResMsg = m; const zz = document.getElementById("impResEtat"); if (zz) zz.textContent = m; }; const z = { set textContent(m) { dire(m); } };
     let d; try { d = JSON.parse(await f.text()); } catch { z.textContent = "Fichier illisible."; return; }
-    const liste = Array.isArray(d) ? d : d.resumes || [];
+    const liste = Array.isArray(d) ? d : d.resumes || d.genres || [];
+    // un livre se retrouve par son identifiant, ou à défaut par son titre (et son auteur si plusieurs livres portent ce titre)
+    const parTitre = new Map(); for (const l of S.livres.values()) { const k = norm(l.title); if (!parTitre.has(k)) parTitre.set(k, []); parTitre.get(k).push(l); }
+    const trouver = (r) => { if (r.id) return S.livres.get(r.id); let c = parTitre.get(norm(r.titre)) || []; if (c.length > 1) c = c.filter((l) => norm(l.author) === norm(r.auteur)); return c.length === 1 ? c[0] : null; };
     let ok = 0, deja = 0, inconnus = 0, genres = 0;
     for (const r of liste) {
-      const l = S.livres.get(r.id); const t = String(r.resume || "").trim(); const g = String(r.genre || "").trim();
+      const l = trouver(r); const t = String(r.resume || "").trim(); const g = String(r.genre || "").trim();
       if (l && g && !l.genre) { await updateDoc(doc(db, "books", l.id), { genre: g.slice(0, 60) }); genres++; }
       if (!l || (!t && !g)) { inconnus++; continue; }
       if (!t) continue;
