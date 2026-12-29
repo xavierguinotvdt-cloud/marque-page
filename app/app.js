@@ -12,7 +12,7 @@ const db = getFirestore(fb);
 const S = {
   user: null, profil: null, livres: new Map(), membres: [], lectures: {}, envies: [],
   demandes: [], filtre: "Tous", q: "", porte: "B", etagere: 3, ongletMoi: "en_cours", vueMembre: null,
-  scanMode: "verifier", scanRes: null, rangerQ: "", unsub: []
+  scanMode: "verifier", scanRes: null, rangerQ: "", unsub: [], tri: (() => { try { return localStorage.getItem("tri") || "auteur"; } catch { return "auteur"; } })()
 };
 const estFamille = () => S.profil && (S.profil.role === "admin" || S.profil.role === "famille");
 const estAdmin = () => S.profil && S.profil.role === "admin";
@@ -488,6 +488,24 @@ async function traiterCodeSerie(brut) {
 
 // ---------- catalogue ----------
 const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
+const GENRES = ["Roman", "Policier, thriller", "Science-fiction", "Fantastique, épouvante", "Humour", "Bande dessinée", "Essai", "Histoire", "Biographie, témoignage", "Théâtre", "Poésie", "Jeunesse", "Beau livre, documentaire", "Cuisine", "Pratique"];
+const titreTri = (t) => norm(t).replace(/^(le|la|les|l|un|une|des|du|de|the|a|an) /, "");
+const anneeDe = (l) => { const m = String(l.year || "").match(/\d{4}/); return m ? Number(m[0]) : null; };
+const TRIS = [["titre", "Titre"], ["auteur", "Auteur"], ["annee", "Année"], ["genre", "Genre"]];
+function trierPar(liste, tri) {
+  const parTitre = (a, b) => titreTri(a.title).localeCompare(titreTri(b.title), "fr");
+  const parAuteur = (a, b) => norm(nomCourt(a.author)).localeCompare(norm(nomCourt(b.author)), "fr") || parTitre(a, b);
+  const f = tri === "titre" ? parTitre
+    : tri === "annee" ? (a, b) => ((anneeDe(a) ?? 1e9) - (anneeDe(b) ?? 1e9)) || parTitre(a, b)
+    : tri === "genre" ? (a, b) => (!a.genre - !b.genre) || norm(a.genre).localeCompare(norm(b.genre), "fr") || parAuteur(a, b)
+    : parAuteur;
+  return liste.sort((a, b) => (!!a.toIdentify - !!b.toIdentify) || f(a, b));
+}
+function groupeDe(l, tri) {
+  if (tri === "genre") return l.genre || "Sans genre";
+  if (tri === "annee") { const y = anneeDe(l); return y ? (y < 1900 ? "Avant 1900" : `Années ${Math.floor(y / 10) * 10}`) : "Sans date"; }
+  return null;
+}
 function couverture(l, taille = "") {
   const img = l.couverture === "fs" ? `<img data-couv="${esc(l.id)}" data-v="${esc(l.couvV || 0)}" alt="" ${couvCache.has(l.id + ":" + (l.couvV || 0)) ? `src="${couvCache.get(l.id + ":" + (l.couvV || 0))}"` : 'style="opacity:0"'}>`
     : l.couverture ? `<img src="${esc(l.couverture)}" alt="" loading="lazy" onerror="this.remove()">` : "";
@@ -511,11 +529,16 @@ function vueCatalogue(r) {
       if (S.filtre === "À ranger") return !l.place;
       if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
       return true;
-    }).sort(triLivres);
+    });
+    trierPar(liste, S.tri);
     const vol = tous.reduce((s, l) => s + (Number(l.copies) || 1), 0);
     return `${cSel ? `<div class="ligne ecart carte" style="flex-direction:row;padding:8px 14px"><span>Livres de <i>${esc(affPersonne(cSel))}</i></span><button class="btn lien" style="min-height:36px;padding:0" id="sansAut">Tous les auteurs</button></div>` : ""}
     <div class="ligne ecart petit"><div class="doux"><span style="color:#2b2420">${liste.length}</span> titre${liste.length > 1 ? "s" : ""}${S.filtre === "Tous" && !q && !cSel ? ` · ${vol} volumes` : ""}</div><span class="ligne" style="gap:14px"><a href="#/auteurs">Index des auteurs</a><a href="#/plan">Plan</a></span></div>
-    ${liste.length ? `<div class="livres">${liste.map((l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`).join("")}</div>`
+    <label class="ligne petit doux" style="gap:8px">Trier par<select class="saisie" id="tri" style="width:auto;min-height:40px;padding:0 10px">${TRIS.map(([k, t]) => `<option value="${k}" ${k === S.tri ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+    ${liste.length ? (() => { const tuile = (l) => `<a class="livre" href="#/livre/${l.id}">${couverture(l)}<div class="titre">${esc(l.title)}</div><div class="place">${esc(place(l))}</div></a>`;
+      if (!groupeDe(liste[0], S.tri)) return `<div class="livres">${liste.map(tuile).join("")}</div>`;
+      const g = new Map(); liste.forEach((l) => { const k = groupeDe(l, S.tri); if (!g.has(k)) g.set(k, []); g.get(k).push(l); });
+      return [...g.entries()].map(([k, ls]) => `<h2 class="index-lettre" style="margin-top:8px">${esc(k)} <span class="doux" style="font-size:16px">${ls.length}</span></h2><div class="livres">${ls.map(tuile).join("")}</div>`).join(""); })()
       : `<div class="carte doux">${tous.length ? "Aucun livre ne correspond." : estAdmin() ? 'Notre bibliothèque est vide. Importez votre liste depuis <a href="#/admin">l\'administration</a>.' : "Notre bibliothèque est vide pour l'instant."}</div>`}
 `;
   };
@@ -526,7 +549,7 @@ function vueCatalogue(r) {
     <div class="puces">${filtres.map((f) => `<button class="puce ${f === S.filtre ? "on" : ""}" data-f="${esc(f)}">${esc(f)}</button>`).join("")}</div>
   </header>
   <div class="contenu" style="padding-top:0" id="resCat"></div>`;
-  const maj = () => { const z = document.getElementById("resCat"); if (!z) return; z.innerHTML = corps(); const sa = document.getElementById("sansAut"); if (sa) sa.onclick = () => { S.auteurSel = null; maj(); }; };
+  const maj = () => { const z = document.getElementById("resCat"); if (!z) return; z.innerHTML = corps(); const sa = document.getElementById("sansAut"); if (sa) sa.onclick = () => { S.auteurSel = null; maj(); }; const t = document.getElementById("tri"); if (t) t.onchange = () => { S.tri = t.value; try { localStorage.setItem("tri", S.tri); } catch { /* rien */ } maj(); }; };
   maj();
   document.getElementById("q").oninput = (e) => { S.q = e.target.value; maj(); };
   $app.querySelectorAll("[data-f]").forEach((b) => (b.onclick = () => { S.filtre = b.dataset.f; $app.querySelectorAll("[data-f]").forEach((x) => x.classList.toggle("on", x === b)); maj(); }));
@@ -544,7 +567,7 @@ async function vueLivre(r) {
   $app.innerHTML = `<div class="contenu" style="padding-top:8px">
     <div class="courant"><a href="#/catalogue">${svg(ico.retour, 14)}Livres</a><span>${l.place ? `Porte ${esc(l.place.porte)} · étagère ${esc(l.place.etagere)}` : "À ranger"}</span></div>
     <div class="titrepage">${l.couverture ? `<div style="width:112px">${couverture(l)}</div>` : ""}<div class="auteur">${esc(nomAuteur(l.author))}</div><h1>${esc(l.title)}</h1>
-      <div class="doux">${l.year ? esc(l.year) : ""}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}</div><div class="ornement" style="width:150px" aria-hidden="true"><span>···</span></div>
+      <div class="doux">${[l.genre, l.year].filter(Boolean).map(esc).join(" · ")}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}</div><div class="ornement" style="width:150px" aria-hidden="true"><span>···</span></div>
       ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div>
     <section id="resume">${l.resume ? blocResume(l) : fam && (l.resumeRecherche || 0) < 2 && !l.toIdentify ? '<div class="mini doux">Recherche du résumé…</div>' : ""}</section>
     <div class="fil">
@@ -572,6 +595,8 @@ async function vueLivre(r) {
         <label class="champ">Titre<input class="saisie" name="title" value="${esc(l.title)}" required></label>
         <label class="champ">Auteur (Nom, Prénom)<input class="saisie" name="author" value="${esc(l.author)}"></label>
         <div class="grille2"><label class="champ">Année<input class="saisie" name="year" value="${esc(l.year ?? "")}"></label><label class="champ">Exemplaires<input class="saisie" name="copies" type="number" min="1" value="${esc(l.copies || 1)}"></label></div>
+        <label class="champ">Genre<input class="saisie" name="genre" list="listeGenres" value="${esc(l.genre ?? "")}" placeholder="Choisir ou saisir un genre"></label>
+        <datalist id="listeGenres">${[...new Set([...GENRES, ...[...S.livres.values()].map((x) => x.genre).filter(Boolean)])].sort((a, b) => a.localeCompare(b, "fr")).map((g) => `<option value="${esc(g)}">`).join("")}</datalist>
         <label class="champ">ISBN<input class="saisie" name="isbn" value="${esc(l.isbn ?? "")}"></label>
         <label class="champ">Résumé<textarea class="saisie" name="resume" style="min-height:140px">${esc(l.resume ?? "")}</textarea></label>
         <label class="champ">Observations<textarea class="saisie" name="notes">${esc(l.notes ?? "")}</textarea></label>
@@ -603,7 +628,7 @@ async function vueLivre(r) {
   if (ed) ed.onsubmit = async (e) => {
     e.preventDefault();
     const ok = ed.confirm.checked;
-    await updateDoc(doc(db, "books", l.id), { title: ed.title.value.trim(), author: ed.author.value.trim(), year: ed.year.value.trim() || null, copies: Number(ed.copies.value) || 1, isbn: ed.isbn.value.replace(/[^0-9Xx]/g, "") || null, notes: ed.notes.value.trim() || null, ...(ed.resume.value.trim() !== (l.resume || "") ? { resume: ed.resume.value.trim() || null, resumeSource: ed.resume.value.trim() ? "Saisi par " + S.profil.nom : null, resumeRecherche: 2 } : {}), ...(ok ? { confirmTitle: false, confirmYear: false, toIdentify: false } : {}) });
+    await updateDoc(doc(db, "books", l.id), { title: ed.title.value.trim(), author: ed.author.value.trim(), year: ed.year.value.trim() || null, copies: Number(ed.copies.value) || 1, genre: ed.genre.value.trim().replace(/\s+/g, " ") || null, isbn: ed.isbn.value.replace(/[^0-9Xx]/g, "") || null, notes: ed.notes.value.trim() || null, ...(ed.resume.value.trim() !== (l.resume || "") ? { resume: ed.resume.value.trim() || null, resumeSource: ed.resume.value.trim() ? "Saisi par " + S.profil.nom : null, resumeRecherche: 2 } : {}), ...(ok ? { confirmTitle: false, confirmYear: false, toIdentify: false } : {}) });
     toast("Fiche enregistrée.");
   };
   const cc = document.getElementById("cherchCouv");
@@ -1123,7 +1148,7 @@ async function vueAdmin() {
     ${admin ? `<section class="carte"><h2>Importer la liste</h2><div class="petit doux">Choisissez le fichier « bibliotheque-import.json ». Les livres déjà présents (même titre et même auteur) sont ignorés.</div><input type="file" accept="application/json,.json" id="fic" aria-label="Fichier d'import"><div id="imp"></div></section>` : ""}
     <section class="carte"><h2>Résumés</h2><div class="petit doux">Ajoute un petit résumé à chaque livre qui n'en a pas : Google Livres, puis Wikipédia, puis Open Library. Le résumé de la fiche d'un livre se cherche aussi tout seul quand on l'ouvre.</div><button class="btn plein" id="resumes">${resEnCours ? "Arrêter la recherche" : `Ajouter les résumés (${sansResume().length} livres)`}</button><div id="resEtat" class="petit doux">${esc(S.resMsg || "")}</div>
       <div style="border-top:1px solid #cdbf9f;padding-top:10px;display:flex;flex-direction:column;gap:8px"><div class="petit">Pour ceux qui restent sans résumé : exportez la liste, envoyez-la à Claude, puis importez le fichier de résumés qu'il vous rend.</div>
-      <div class="grille2"><button class="btn" id="expSansRes">Livres sans résumé (${[...S.livres.values()].filter((l) => !l.resume && !l.toIdentify).length})</button><button class="btn" id="impResBtn">Importer des résumés</button></div><input type="file" id="impRes" accept=".json,application/json" hidden><div id="impResEtat" class="petit doux">${esc(S.impResMsg || "")}</div></div></section>
+      <div class="grille2"><button class="btn" id="expSansRes">Livres sans résumé (${[...S.livres.values()].filter((l) => !l.resume && !l.toIdentify).length})</button><button class="btn" id="expSansGenre">Livres sans genre (${[...S.livres.values()].filter((l) => !l.genre && !l.toIdentify).length})</button></div><button class="btn" id="impResBtn">Importer des résumés ou des genres</button><input type="file" id="impRes" accept=".json,application/json" hidden><div id="impResEtat" class="petit doux">${esc(S.impResMsg || "")}</div></div></section>
     <section class="carte"><h2>Couvertures</h2><div class="petit doux">Cherche la couverture de chaque livre qui n'en a pas encore, à partir du titre et de l'auteur : Google Livres, Open Library, Amazon (par ISBN) et Wikipédia. Comptez quelques minutes ; vous pouvez fermer l'écran et reprendre plus tard.</div><button class="btn plein" id="couvs">${couvEnCours ? "Arrêter la recherche" : `Chercher les couvertures (${sansCouverture().length} livres)`}</button><div id="couvEtat" class="petit doux">${esc(S.couvMsg || "")}</div></section>
     <section class="carte"><h2>Exporter l'inventaire</h2><div class="grille2"><button class="btn" id="csv">Tableur (CSV)</button><a class="btn" href="#/impression">PDF (imprimer)</a></div></section>
   </div>`;
@@ -1151,21 +1176,29 @@ async function vueAdmin() {
     a.download = `livres-sans-resume-${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove();
     toast(`${liste.length} livres exportés.`);
   };
+  document.getElementById("expSansGenre").onclick = () => {
+    const liste = [...S.livres.values()].filter((l) => !l.genre && !l.toIdentify).sort(triLivres).map((l) => ({ id: l.id, titre: l.title, auteur: l.author || "", annee: l.year || null, isbn: l.isbn || null }));
+    const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify({ type: "marque-page-sans-genre", date: new Date().toISOString().slice(0, 10), livres: liste }, null, 1)], { type: "application/json" }));
+    a.download = `livres-sans-genre-${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove();
+    toast(`${liste.length} livres exportés.`);
+  };
   document.getElementById("impResBtn").onclick = () => document.getElementById("impRes").click();
   document.getElementById("impRes").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const dire = (m) => { S.impResMsg = m; const zz = document.getElementById("impResEtat"); if (zz) zz.textContent = m; }; const z = { set textContent(m) { dire(m); } };
     let d; try { d = JSON.parse(await f.text()); } catch { z.textContent = "Fichier illisible."; return; }
     const liste = Array.isArray(d) ? d : d.resumes || [];
-    let ok = 0, deja = 0, inconnus = 0;
+    let ok = 0, deja = 0, inconnus = 0, genres = 0;
     for (const r of liste) {
-      const l = S.livres.get(r.id); const t = String(r.resume || "").trim();
-      if (!l || !t) { inconnus++; continue; }
+      const l = S.livres.get(r.id); const t = String(r.resume || "").trim(); const g = String(r.genre || "").trim();
+      if (l && g && !l.genre) { await updateDoc(doc(db, "books", l.id), { genre: g.slice(0, 60) }); genres++; }
+      if (!l || (!t && !g)) { inconnus++; continue; }
+      if (!t) continue;
       if (l.resume) { deja++; continue; }
       await updateDoc(doc(db, "books", l.id), { resume: t.slice(0, 2000), resumeSource: String(r.source || "Rédigé avec Claude").slice(0, 120), resumeRecherche: 2 });
       ok++; z.textContent = `${ok} résumé${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}…`;
     }
-    z.textContent = `${ok} résumé${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}${deja ? ` · ${deja} livre${deja > 1 ? "s" : ""} avai${deja > 1 ? "ent" : "t"} déjà un résumé (gardé)` : ""}${inconnus ? ` · ${inconnus} ligne${inconnus > 1 ? "s" : ""} ignorée${inconnus > 1 ? "s" : ""}` : ""}.`;
+    z.textContent = `${ok} résumé${ok > 1 ? "s" : ""} ajouté${ok > 1 ? "s" : ""}${genres ? ` · ${genres} genre${genres > 1 ? "s" : ""} ajouté${genres > 1 ? "s" : ""}` : ""}${deja ? ` · ${deja} livre${deja > 1 ? "s" : ""} avai${deja > 1 ? "ent" : "t"} déjà un résumé (gardé)` : ""}${inconnus ? ` · ${inconnus} ligne${inconnus > 1 ? "s" : ""} ignorée${inconnus > 1 ? "s" : ""}` : ""}.`;
     e.target.value = "";
   };
   if (premier || S.invitsHtml == null) chargerInvitations(); else document.getElementById("invits").innerHTML = S.invitsHtml, brancherInvits();
