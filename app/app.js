@@ -523,7 +523,7 @@ function vueCatalogue(r) {
   if (r && r.p && TRIS.some(([k]) => k === r.p.get("tri"))) { S.tri = r.p.get("tri"); try { localStorage.setItem("tri", S.tri); } catch { /* rien */ } S.auteurSel = null; S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   if (r && r.p && r.p.get("auteur") !== null) { S.auteurSel = r.p.get("auteur"); S.q = ""; S.filtre = "Tous"; history.replaceState(null, "", location.pathname + "#/catalogue"); }
   const cSel = S.auteurSel ? indexAuteurs().find((c) => c.id === S.auteurSel) : null; if (!cSel) S.auteurSel = null;
-  const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer"] : ["Tous", "Disponibles"];
+  const filtres = estFamille() ? ["Tous", "Disponibles", "Prêtés", "À ranger", "À confirmer", "Sans couverture"] : ["Tous", "Disponibles"];
   if (!filtres.includes(S.filtre)) S.filtre = "Tous";
   const tous = [...S.livres.values()];
   const corps = () => {
@@ -535,6 +535,7 @@ function vueCatalogue(r) {
       if (S.filtre === "Prêtés") return !!l.pret;
       if (S.filtre === "À ranger") return !l.place;
       if (S.filtre === "À confirmer") return l.confirmTitle || l.confirmYear || l.toIdentify;
+      if (S.filtre === "Sans couverture") return !l.couverture;
       return true;
     });
     trierPar(liste, S.tri);
