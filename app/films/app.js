@@ -17,7 +17,7 @@ const S = {
   env: { onglet: "commun", dispo: true }, soir: { type: "movie", court: false, qui: "deux", tirage: null },
   stats: { qui: "tous", an: "tout" }, imp: null,
   vusP: { qui: "tous", type: "", tri: "date", genre: "", q: "", sansNote: false, n: 60 },
-  quiSeries: lsGet("ns-qui-series") || "tous", completion: { reste: 0, actif: false }
+  quiSeries: (() => { try { return JSON.parse(localStorage.getItem("ns-qui-series") || "null") || "tous"; } catch { return "tous"; } })(), completion: { reste: 0, actif: false }
 };
 const $app = document.getElementById("app");
 const $nav = document.getElementById("nav");
@@ -287,12 +287,15 @@ function vueAccueil() {
 function nouvellesSaisons() {
   const res = []; const auj = aujourdhui();
   const suivies = new Map();
-  for (const m of S.membres) for (const [k, v] of (S.vus[m.uid] || new Map())) if (deCle(k).type === "tv" && (v.statut === "vu" || v.statut === "en_cours")) { const a = suivies.get(k) || { s: 0, qui: [] }; a.s = Math.max(a.s, v.derniereSaison || 0); a.qui.push(m.nom); suivies.set(k, a); }
+  for (const m of S.membres) for (const [k, v] of (S.vus[m.uid] || new Map())) if (deCle(k).type === "tv" && (v.statut === "vu" || v.statut === "en_cours")) { const a = suivies.get(k) || { s: 0, date: "" }; a.s = Math.max(a.s, v.derniereSaison || 0); if ((v.vuLe || "") > a.date) a.date = v.vuLe || ""; suivies.set(k, a); }
   for (const [k, a] of suivies) {
     const t = S.titres.get(k); if (!t || !t.saisons || !a.s) continue;
     const p = t.prochain;
-    if (p && p.saison && p.saison > a.s && p.date) res.push({ k, dispo: p.date <= auj, tri: p.date, txt: `Saison ${p.saison} ${p.date <= auj ? "depuis le" : "le"} ${dateFr(p.date)} · vous en étiez à la saison ${a.s}` });
-    else if (t.saisons > a.s) res.push({ k, dispo: true, tri: t.derniereDiffusion || "", txt: `${t.saisons} saisons disponibles · vous en étiez à la saison ${a.s}` });
+    const futur = p && p.date && p.date > auj;
+    const diffusees = futur && p.saison === t.saisons ? t.saisons - 1 : t.saisons;
+    // une saison plus récente que la vôtre, diffusée après votre dernier visionnage
+    if (diffusees > a.s && (t.derniereDiffusion || "") > a.date) res.push({ k, dispo: true, tri: t.derniereDiffusion, txt: `Saison ${diffusees} disponible · vous en étiez à la saison ${a.s}` });
+    else if (futur && p.saison > a.s) res.push({ k, dispo: false, tri: p.date, txt: `Saison ${p.saison} le ${dateFr(p.date)} · vous en étiez à la saison ${a.s}` });
   }
   return res.sort((x, y) => (y.tri || "").localeCompare(x.tri || ""));
 }
