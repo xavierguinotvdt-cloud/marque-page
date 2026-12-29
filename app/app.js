@@ -489,19 +489,25 @@ async function traiterCodeSerie(brut) {
 // ---------- catalogue ----------
 const triLivres = (a, b) => (!!a.toIdentify - !!b.toIdentify) || nomCourt(a.author).localeCompare(nomCourt(b.author), "fr") || a.title.localeCompare(b.title, "fr");
 const GENRES = ["Roman", "Policier, thriller", "Science-fiction", "Fantastique, épouvante", "Humour", "Bande dessinée", "Essai", "Histoire", "Biographie, témoignage", "Théâtre", "Poésie", "Jeunesse", "Beau livre, documentaire", "Cuisine", "Pratique"];
-const titreTri = (t) => norm(t).replace(/^(le|la|les|l|un|une|des|du|de|the|a|an) /, "");
+const titreTri = (t) => norm(t).replace(/^(le|la|les|l|un|une|the) /, "");
 const anneeDe = (l) => { const m = String(l.year || "").match(/\d{4}/); return m ? Number(m[0]) : null; };
 const TRIS = [["titre", "Titre"], ["auteur", "Auteur"], ["annee", "Année"], ["genre", "Genre"]];
 function trierPar(liste, tri) {
   const parTitre = (a, b) => titreTri(a.title).localeCompare(titreTri(b.title), "fr");
-  const parAuteur = (a, b) => norm(nomCourt(a.author)).localeCompare(norm(nomCourt(b.author)), "fr") || parTitre(a, b);
+  const parAuteur = (a, b) => cleAuteur(a).localeCompare(cleAuteur(b), "fr") || parTitre(a, b);
   const f = tri === "titre" ? parTitre
     : tri === "annee" ? (a, b) => ((anneeDe(a) ?? 1e9) - (anneeDe(b) ?? 1e9)) || parTitre(a, b)
     : tri === "genre" ? (a, b) => (!a.genre - !b.genre) || norm(a.genre).localeCompare(norm(b.genre), "fr") || parAuteur(a, b)
     : parAuteur;
   return liste.sort((a, b) => (!!a.toIdentify - !!b.toIdentify) || f(a, b));
 }
+// clé de tri d'un livre par auteur : le premier auteur, sous sa forme de l'index (Nom, Prénom), quelle que soit la façon dont il a été saisi
+function cleAuteur(l) { const p = personnes(l.author)[0]; if (!p) return "\uffff"; const c = canonique(p); return norm(c.nom) + " " + norm(c.prenom); }
+function lettreDe(k) { const c = norm(k)[0] || ""; return /[a-z]/.test(c) ? c.toUpperCase() : "#"; }
 function groupeDe(l, tri) {
+  if (l.toIdentify && (tri === "auteur" || tri === "titre")) return "À identifier";
+  if (tri === "auteur") { const p = personnes(l.author)[0]; return p ? lettreDe(canonique(p).nom) : "Auteur inconnu"; }
+  if (tri === "titre") return lettreDe(titreTri(l.title));
   if (tri === "genre") return l.genre || "Sans genre";
   if (tri === "annee") { const y = anneeDe(l); return y ? (y < 1900 ? "Avant 1900" : `Années ${Math.floor(y / 10) * 10}`) : "Sans date"; }
   return null;
