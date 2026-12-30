@@ -651,6 +651,43 @@ function vueCatalogue(r) {
 }
 
 // ---------- fiche livre ----------
+// ---------- adaptations au cinéma (Nos séances) ----------
+// Lit la clé TMDB de Nos séances : seuls les membres de Nos séances y ont accès, les autres ne voient rien.
+const NS_URL = "https://xavierguinotvdt-cloud.github.io/nos-seances/";
+const adaptCache = new Map();
+async function adaptationsEcran(l) {
+  const z = document.getElementById("ecran"); if (!z || !S.profil) return;
+  try {
+    let res = adaptCache.get(l.id);
+    if (!res) {
+      const cfg = (await getDoc(doc(db, "films_config", "reglages"))).data() || {};
+      const cle = (cfg.tmdb || "").trim(); if (!cle) return;
+      const bearer = cle.length > 60;
+      const t = async (chemin, p) => { const u = new URL("https://api.themoviedb.org/3" + chemin); for (const [k, v] of Object.entries({ language: "fr-FR", ...p, ...(bearer ? {} : { api_key: cle }) })) u.searchParams.set(k, v); const r = await fetch(u, { headers: bearer ? { Authorization: "Bearer " + cle } : {} }); if (!r.ok) throw new Error(r.status); return r.json(); };
+      const n = (x) => norm(x || "").replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+      const titreLivre = n(l.title.replace(/\(.*?\)/g, ""));
+      if (titreLivre.length < 3) return;
+      const r = await t("/search/multi", { query: l.title.replace(/\(.*?\)/g, "").trim(), include_adult: "false" });
+      const an = +l.year || 0;
+      const cand = (r.results || []).filter((x) => (x.media_type === "movie" || x.media_type === "tv")
+        && [x.title, x.name, x.original_title, x.original_name].some((v) => n(v) === titreLivre)
+        && (!an || +((x.release_date || x.first_air_date || "").slice(0, 4)) >= an)).slice(0, 4);
+      // on ne garde que les titres dont les mots-clés TMDB disent qu'ils viennent d'un livre (« based on novel or book », « based on comic »…)
+      const ok = [];
+      for (const x of cand) { try { const k = await t(`/${x.media_type}/${x.id}/keywords`); const mots = (k.keywords || k.results || []).map((m) => (m.name || "").toLowerCase()); if (mots.some((m) => /^based on .*(novel|book|short story|comic|manga|memoir)/.test(m))) ok.push(x); } catch { } }
+      res = ok.map((x) => ({ key: (x.media_type === "movie" ? "movie" : "tv") + "-" + x.id, titre: x.title || x.name, annee: (x.release_date || x.first_air_date || "").slice(0, 4), type: x.media_type === "movie" ? "Film" : "Série", affiche: x.poster_path }));
+      adaptCache.set(l.id, res);
+    }
+    if (!res.length || !z.isConnected) return;
+    const membres = (await getDocs(collection(db, "films_membres"))).docs.map((d) => ({ uid: d.id, nom: d.data().nom }));
+    const qui = {};
+    for (const a of res) { qui[a.key] = []; for (const m of membres) { try { const v = await getDoc(doc(db, "films_users", m.uid, "vus", a.key)); if (v.exists() && v.data().statut === "vu") qui[a.key].push(m.nom + (v.data().note ? " (" + v.data().note + "/10)" : "")); } catch { } } }
+    if (!z.isConnected) return;
+    z.hidden = false;
+    z.innerHTML = `<div class="carte"><div class="surtitre">Adapté à l'écran</div>${res.map((a) => `<a class="ligne" href="${NS_URL}#/t/${a.key}" target="_blank" rel="noopener" style="gap:10px;align-items:center;margin-top:8px">${a.affiche ? `<img src="https://image.tmdb.org/t/p/w92${esc(a.affiche)}" alt="" width="40" height="60" style="border-radius:3px;object-fit:cover">` : ""}<span style="flex:1"><i>${esc(a.titre)}</i> <span class="doux">· ${esc(a.type)}${a.annee ? " · " + esc(a.annee) : ""}</span><br><span class="mini doux">${qui[a.key].length ? "Vu par " + esc(qui[a.key].join(", ")) : "Pas encore vu"} · ouvrir dans Nos séances</span></span></a>`).join("")}<div class="mini doux" style="margin-top:8px">Données TMDB.</div></div>`;
+  } catch { /* pas membre de Nos séances, ou TMDB injoignable : on n'affiche rien */ }
+}
+
 async function vueLivre(r) {
   nav("catalogue");
   const l = S.livres.get(r.id);
@@ -677,6 +714,7 @@ async function vueLivre(r) {
     ${fam ? `<section style="display:flex;flex-direction:column;gap:10px"><div class="surtitre">Notes en marge</div><div id="marges" class="doux petit">Chargement…</div>
       <form id="fmarge" style="display:flex;flex-direction:column;gap:8px"><textarea class="saisie" name="t" style="min-height:70px" placeholder="Une citation, une remarque…" aria-label="Ajouter une note en marge" maxlength="1000"></textarea><button class="btn" type="submit">Ajouter une note</button></form></section>` : ""}
     <section style="display:flex;flex-direction:column;gap:10px"><h2>Avis de la famille</h2><div id="avis" class="doux petit">Chargement…</div><div id="monAvis"></div></section>
+    <section id="ecran" hidden></section>
     ${fam ? `<details class="carte" ${S.couvOuvert === l.id ? "open" : ""} id="detCouv"><summary style="font-weight:700;cursor:pointer;min-height:30px">Couverture</summary>
       <div style="display:flex;flex-direction:column;gap:10px">
         <label class="btn plein" style="cursor:pointer">Importer une image (ordinateur ou téléphone)<input type="file" accept="image/*" id="ficCouv" class="cache"></label>
@@ -701,6 +739,7 @@ async function vueLivre(r) {
       </form></details>` : ""}
   </div>`;
   // actions de prêt
+  adaptationsEcran(l);
   const act = document.getElementById("actions");
   if (fam) {
     if (l.pret) {

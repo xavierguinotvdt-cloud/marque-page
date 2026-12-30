@@ -115,7 +115,8 @@ service cloud.firestore {
     match /films_membres/{uid} {
       allow read: if filmsMembre() || admin() || (connecte() && request.auth.uid == uid);
       allow create: if admin() || (emailAdmin() && request.auth.uid == uid);
-      allow update, delete: if admin();
+      allow update: if admin() || (connecte() && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['recap']));
+      allow delete: if admin();
     }
     match /films_config/{d} { allow read, write: if filmsMembre(); }
     match /films_titres/{k} { allow read, write: if filmsMembre(); }

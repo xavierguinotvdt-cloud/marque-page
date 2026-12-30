@@ -1,0 +1,32 @@
+name: Nos séances - récapitulatif du lundi
+on:
+  schedule:
+    - cron: "41 5 * * 1"   # chaque lundi vers 6 h 41 (heure d'hiver) / 7 h 41 (heure d'été)
+  workflow_dispatch:
+    inputs:
+      essai:
+        description: "Pour un essai, n'envoyer qu'à cette adresse (laisser vide pour tout le monde)"
+        required: false
+permissions:
+  contents: read
+concurrency:
+  group: films-recap
+  cancel-in-progress: false
+jobs:
+  envoi:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mailer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install --no-audit --no-fund
+      - run: node films-recap.mjs
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          ESSAI: ${{ github.event.inputs.essai }}
