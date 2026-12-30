@@ -109,7 +109,7 @@ function extraire(html, auteur, toutePage) {
     if (pile.slice(0, d).some((x) => /voir aussi|note|annexe|hommage|adaptation|posterite|reference|critique|distinction|\bprix\b/.test(x.n))) return false;
     if (vraieListe && /^oeuvre( litteraire)?$/.test(pile[d].n)) return false;
     if (/^bibliographie/.test(pile[d].n) && propresOeuvres) return false;
-    if (/\bsur\b|^(etudes?|articles?)|consacre|adaptation|critiques? de/.test(pile[d].n)) return false;
+    if (/\bsur\b|^(etudes?|articles?)|consacre|inspire|annotes? par|adaptation|critiques? de/.test(pile[d].n)) return false;
     return !pile.slice(d + 1).some((x) => EXCLUS.test(x.n));
   };
   const nomGroupe = () => { const p = pile.filter((x) => x.v > 2); const d = p[p.length - 1]; return sous || (d ? d.t : "") || (pile[0] && !GENERIQUE.test(pile[0].n) ? pile[0].t : "") || "Ses livres"; };
@@ -182,7 +182,7 @@ export async function chercherAuteur(auteur, titres) {
   return { titre: p.title, url: p.fullurl || "https://fr.wikipedia.org/wiki/" + encodeURIComponent(p.title.replace(/ /g, "_")), desc: String(p.description || "").replace(/,? (sœur|frère|épouse|époux|fils|fille) de ?:.*$/, ""), bio, photo: p.thumbnail ? p.thumbnail.source : null, groupes: r.groupes };
 }
 
-const DUREE = 30 * 864e5, PREFIXE = "mp-aut1-";
+const DUREE = 30 * 864e5, PREFIXE = "mp-aut2-";
 export function auteurEnMemoire(cle) { try { const x = JSON.parse(localStorage.getItem(PREFIXE + cle)); return x && Date.now() - x.t < (x.v.absent ? DUREE / 4 : DUREE) ? x.v : null; } catch { return null; } }
 export async function ficheAuteur(cle, auteur, titres) {
   const m = auteurEnMemoire(cle); if (m) return m;
