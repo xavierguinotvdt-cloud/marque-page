@@ -23,5 +23,8 @@ export const PLAN = {
   portes: { A: 4, B: 4, C: 4, D: 4 }
 };
 
+// Lieux de rangement proposés en dehors du meuble. D'autres peuvent être ajoutés depuis l'appli.
+export const AUTRES_LIEUX = ["Chambre", "Salon du haut"];
+
 // Délai avant le rappel de retour d'un livre prêté (en jours).
 export const RAPPEL_JOURS = 30;
