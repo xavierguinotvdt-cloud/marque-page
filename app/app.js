@@ -3,6 +3,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, sendPasswordResetEmail, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import { getFirestore, collection, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, onSnapshot, query, where, writeBatch, collectionGroup, serverTimestamp, Timestamp, deleteField } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { FIREBASE_CONFIG, ADMIN_EMAIL, APP_URL, PLAN, AUTRES_LIEUX, RAPPEL_JOURS } from "./config.js";
+import { ficheAuteur, auteurEnMemoire, normer, cleSuggestion } from "./auteurs.js";
 
 const fb = initializeApp(FIREBASE_CONFIG);
 const auth = getAuth(fb);
@@ -80,7 +81,7 @@ window.addEventListener("hashchange", () => { window.scrollTo(0, 0); S.tourne = 
 
 function nav(actif) {
   if (!S.profil) { $nav.hidden = true; return; }
-  actif = { plan: "sommaire", scan: "sommaire", serie: "sommaire", cherche: "sommaire", auteurs: "catalogue" }[actif] || actif;
+  actif = { plan: "sommaire", scan: "sommaire", serie: "sommaire", cherche: "sommaire", auteurs: "catalogue", auteur: "catalogue" }[actif] || actif;
   const items = [["sommaire", "Sommaire"], ["catalogue", "Livres"], ["prets", estFamille() ? "Prêts" : "Emprunts"], ["moi", "Moi"]];
   $nav.style.gridTemplateColumns = `repeat(${items.length}, minmax(0,1fr))`;
   $nav.innerHTML = items.map(([v, l]) => `<a href="#/${v}" class="${v === actif ? "on" : ""}" ${v === actif ? 'aria-current="page"' : ""}>${l}</a>`).join("");
@@ -138,7 +139,7 @@ function rendre() {
   // Une mise à jour des données ne doit jamais effacer ce que l'on est en train d'écrire.
   if (!S.tourne && champActif()) { S.renduDiffere = true; return; }
   const garde = S.tourne ? null : capturerSaisies();
-  const vues = { sommaire: vueSommaire, cherche: vueCherche, auteurs: vueAuteurs, serie: vueSerie, catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
+  const vues = { sommaire: vueSommaire, cherche: vueCherche, auteurs: vueAuteurs, auteur: vueAuteur, serie: vueSerie, catalogue: vueCatalogue, livre: vueLivre, plan: vuePlan, ranger: vueRanger, scan: vueScan, prets: vuePrets, moi: vueMoi, admin: vueAdmin, impression: vueImpression, stats: vueStats, lectures: vueLectures, inscription: vueCatalogue };
   const f = vues[r.v] || vueCatalogue;
   if (r.v !== "admin") S.dernierVue = r.v;
   if (!estFamille() && ["scan", "ranger", "serie", "admin", "impression", "stats", "lectures"].includes(r.v)) return vueCatalogue(r);
@@ -280,6 +281,13 @@ function personneSimple(t, connus) {
   if (w.length > 1 && connus.has(norm(w[0]))) return { nom: w[0], prenom: w.slice(1).join(" ") };
   return { nom: t, prenom: "" };
 }
+// « Nabokov, Vladimir » reste une seule personne même si « Vladimir » est aussi le nom d'un autre auteur :
+// Nabokov n'est connu dans la bibliothèque que sous cette forme.
+function nomComplet(nom, forme) {
+  if (formesCache.v !== S.versionLivres) { formesCache = { v: S.versionLivres, m: new Map() }; for (const l of S.livres.values()) { const f = norm(l.author), k = norm(String(l.author || "").split(",")[0]); if (!formesCache.m.has(k)) formesCache.m.set(k, new Set()); formesCache.m.get(k).add(f); } }
+  const x = formesCache.m.get(norm(nom)); return !!x && x.size === 1 && x.has(norm(forme));
+}
+let formesCache = { v: -1, m: new Map() };
 function personnes(a) {
   let s = String(a || "").trim().replace(/^[,\s]+|[,\s]+$/g, "");
   if (!s) return [];
@@ -293,7 +301,7 @@ function personnes(a) {
     if (!t.length) continue;
     const connu = (x) => { const w = x.split(/\s+/); return connus.has(norm(w[0])) || connus.has(norm(w[w.length - 1])); };
     if (t.length === 1) out.push(personneSimple(t[0], connus));
-    else if (t.length === 2 && !(connu(t[1]) && /\s/.test(t[1])) && !(connus.has(norm(t[0])) && connus.has(norm(t[1])) && !connus.has(norm(t[0] + " " + t[1])))) out.push({ nom: t[0], prenom: t[1] });
+    else if (t.length === 2 && !(connu(t[1]) && /\s/.test(t[1])) && !(connus.has(norm(t[0])) && connus.has(norm(t[1])) && !nomComplet(t[0], a) && !connus.has(norm(t[0] + " " + t[1])))) out.push({ nom: t[0], prenom: t[1] });
     else for (let i = 0; i < t.length; i++) {
       const x = t[i], y = t[i + 1];
       if (/\s/.test(x) || (connus.has(norm(x)) && (!y || connu(y)))) out.push(personneSimple(x, connus));
@@ -331,6 +339,125 @@ function indexAuteurs() {
   indexCache = { v: S.versionLivres, liste }; return liste;
 }
 function auteurDeLivre(l, c) { return personnes(l.author).some((p) => norm(p.nom) === c.id.split("|")[0] && prenomCompatible(p.prenom, c.prenom)); }
+
+// ---------- page d'un auteur : biographie et bibliographie (Wikipédia) ----------
+const lienAuteur = (c) => "#/auteur?id=" + encodeURIComponent(c.id);
+const sansAuteur = (p) => /^(collectif|anonyme)$/.test(norm(p.nom));
+function auteursDuLivre(l) {
+  if (l.toIdentify) return [];
+  return personnes(l.author).filter((p) => !sansAuteur(p)).map((p) => indexAuteurs().find((c) => c.id.split("|")[0] === norm(p.nom) && prenomCompatible(c.prenom, p.prenom))).filter((c, i, t) => c && t.indexOf(c) === i);
+}
+const cleAut = (c) => normer(c.nom + " " + c.prenom);
+const titresDe = (c) => [...c.livres].map((id) => S.livres.get(id)).filter(Boolean).map((l) => l.title);
+const fichesEnCours = new Map();
+function chargerFiche(c) {
+  const k = cleAut(c); if (fichesEnCours.has(k)) return fichesEnCours.get(k);
+  const p = ficheAuteur(k, { nom: c.nom, prenom: c.prenom }, titresDe(c)).finally(() => fichesEnCours.delete(k)); fichesEnCours.set(k, p); return p;
+}
+// comparer un titre de bibliographie à l'un de nos livres (articles, sous-titres et mentions entre parenthèses mis à part)
+const cleTitre = (t) => normer(String(t).replace(/\(.*?\)/g, " ")).replace(/^(le|la|les|l|un|une|des|the) /, "");
+function memeTitre(oeuvre, livre) {
+  const o = cleTitre(oeuvre), l = cleTitre(livre); if (!o || !l) return false;
+  if (o === l || l.startsWith(o + " ") || l.includes(" suivi de " + normer(oeuvre))) return true;
+  const court = String(oeuvre).split(/\s*:\s|\s+et\s+/); return court.length > 1 && cleTitre(court[0]).length > 5 && court.some((x) => cleTitre(x) === l);
+}
+const livreParTitre = (titre, livres) => livres.find((l) => cleTitre(l.title) === cleTitre(titre)) || livres.find((l) => memeTitre(titre, l.title));
+// nos livres de cet auteur, puis ceux enregistrés sans nom d'auteur (titre identique exigé)
+const chezNous = (titre, livres) => livreParTitre(titre, livres) || [...S.livres.values()].find((l) => !normer(l.author) && cleTitre(l.title) === cleTitre(titre));
+function possede(titre, auteur) {
+  const n = normer(auteur).split(" ").filter((x) => x.length > 2);
+  return !!chezNous(titre, [...S.livres.values()].filter((l) => n.some((x) => (" " + normer(l.author) + " ").includes(" " + x + " "))));
+}
+const boutonEnvie = (titre, auteur, texte = "+ Envie") => dansMesEnvies({ titre }) ? `<span class="envie doux">Dans mes envies</span>` : `<button class="envie" type="button" data-envie="${esc(titre)}" data-aut="${esc(auteur)}" aria-label="Ajouter ${esc(titre)} à mes envies">${texte}</button>`;
+function brancherEnvies(z) {
+  z.querySelectorAll("[data-envie]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await addDoc(collection(db, "users", S.profil.uid, "wishes"), { titre: b.dataset.envie, auteur: b.dataset.aut, isbn: null, creeLe: serverTimestamp() }); }
+    catch { b.disabled = false; return toast("Impossible d'enregistrer. Réessayez."); }
+    b.outerHTML = `<span class="envie doux">Dans mes envies</span>`; toast("Ajouté à vos envies."); chargerLectures(S.profil.uid);
+  }));
+}
+function vueAuteur(r) {
+  nav("auteur");
+  const c = indexAuteurs().find((x) => x.id === r.p.get("id"));
+  if (!c) { $app.innerHTML = `<div class="contenu" style="padding-top:8px"><div class="courant"><a href="#/auteurs">${svg(ico.retour, 14)}Index</a><span>Auteur</span></div><div class="doux">${S.livres.size ? "Cet auteur n'est pas dans notre bibliothèque." : "Chargement…"}</div></div>`; return; }
+  const fam = estFamille(), nom = affPersonne(c), nous = [...c.livres].map((id) => S.livres.get(id)).filter(Boolean), nb = nous.length;
+  const ouverts = new Set([...$app.querySelectorAll("#auteurPage details[open]")].map((d) => d.dataset.g));
+  const cadre = (f, corps) => `<div class="contenu" style="padding-top:8px" id="auteurPage">
+    <div class="courant"><a href="#/auteurs">${svg(ico.retour, 14)}Index</a><span>Auteur</span></div>
+    <div class="ligne" style="gap:18px">${f && f.photo ? `<img class="portrait" src="${esc(f.photo)}" alt="Portrait de ${esc(nom)}" referrerpolicy="no-referrer" onerror="this.remove()">` : ""}<div style="display:flex;flex-direction:column;gap:6px;min-width:0"><h1>${esc(nom)}</h1>${f && f.desc ? `<div class="doux" style="line-height:1.25">${esc(f.desc.charAt(0).toUpperCase() + f.desc.slice(1))}</div>` : ""}</div></div>${corps}</div>`;
+  const ligne = (t, an, l) => `<div class="oeuvre"><span class="an">${an || ""}</span>${l ? `<a class="t ici" href="#/livre/${l.id}">${esc(t)}</a><span class="ici">✓ On l'a</span>` : `<span class="t">${esc(t)}</span>${fam ? boutonEnvie(t, fmtPersonne(c)) : ""}`}</div>`;
+  const tete = `<div class="ligne ecart" style="border-bottom:1.5px solid #2b2420;padding-bottom:6px;align-items:baseline"><h2 style="font-size:26px">Ses livres</h2><a href="#/catalogue?auteur=${encodeURIComponent(c.id)}">${nb} chez nous</a></div>`;
+  const listeNous = (ls) => ls.slice().sort((a, b) => (anneeDe(a) || 9999) - (anneeDe(b) || 9999)).map((l) => ligne(l.title, anneeDe(l), l)).join("");
+  const afficher = (f) => {
+    if (f.absent) { $app.innerHTML = cadre(null, `<div class="doux" style="font-style:italic">Pas de page trouvée sur Wikipédia pour cet auteur : ni biographie ni bibliographie complète.</div>${tete}<div>${listeNous(nous)}</div>`); return; }
+    const pris = new Set();
+    const groupes = f.groupes.map((g) => ({ nom: g.nom, livres: g.livres.map((x) => { const l = chezNous(x.t, nous); if (l) pris.add(l.id); return { ...x, l }; }) }));
+    const reste = nous.filter((l) => !pris.has(l.id));
+    // les romans et séries d'abord dépliés ; les autres rubriques (essais, théâtre, nouvelles isolées…) repliées
+    const corps = groupes.map((g, i) => { const li = g.livres.map((x) => ligne(x.t, x.a, x.l)).join(""), ici = g.livres.filter((x) => x.l).length;
+      const deplie = i === 0 || ici || /roman|serie|cycle|trilogie|saga|ses livres/.test(norm(g.nom));
+      return `<details class="groupe" data-g="${esc(g.nom)}" ${deplie || ouverts.has(g.nom) ? "open" : ""}><summary><span>${esc(g.nom)}</span><span>${g.livres.length}</span></summary>${li}</details>`; }).join("");
+    $app.innerHTML = cadre(f, `<div style="display:flex;flex-direction:column;gap:4px"><p style="margin:0;font-size:19px;line-height:1.45">${esc(f.bio)}</p><a class="btn lien" style="align-self:flex-start;padding:0" href="${esc(f.url)}" target="_blank" rel="noopener">Lire la suite sur Wikipédia</a></div>
+      ${tete}${corps || `<div class="doux" style="font-style:italic">Wikipédia ne donne pas la liste de ses livres.</div>`}
+      ${reste.length ? `<details class="groupe" open><summary><span>${corps ? "Aussi chez nous" : "Chez nous"}</span><span>${reste.length}</span></summary>${listeNous(reste)}</details>` : ""}
+      <div class="mini doux" style="font-style:italic">Source : <a href="${esc(f.url)}" target="_blank" rel="noopener">Wikipédia</a>, licence CC BY-SA. La liste est aussi complète que cette page.</div>`);
+    brancherEnvies($app);
+  };
+  const m = auteurEnMemoire(cleAut(c)); if (m) return afficher(m);
+  $app.innerHTML = cadre(null, `<div class="doux" style="font-style:italic">Recherche de sa biographie et de ses livres…</div>${tete}<div>${listeNous(nous)}</div>`);
+  const encore = () => { const x = route(); return x.v === "auteur" && x.p.get("id") === c.id; };
+  chargerFiche(c).then((f) => { if (encore()) afficher(f); }).catch(() => {
+    if (!encore()) return;
+    $app.innerHTML = cadre(null, `<div class="doux">Wikipédia ne répond pas pour le moment.</div><button class="btn" id="reessayer">Réessayer</button>${tete}<div>${listeNous(nous)}</div>`);
+    document.getElementById("reessayer").onclick = () => vueAuteur(r);
+  });
+}
+
+// ---------- « Puisque vous avez ce livre… » ----------
+let suggs = null;
+const chargerSuggestions = () => (suggs = suggs || fetch("suggestions.json").then((r) => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); }).catch(() => { suggs = null; return { liste: [], livres: {}, auteurs: {} }; }));
+const ETRANGER = /\b(the|of|and|you|my|your|with|they|for|from|della|nella|delle|dei|gli|og|und|das|der|het|van)\b/i;
+// la suite d'une série, ou un autre livre du même auteur que l'on n'a pas
+function suiteDuMemeAuteur(l, c, f) {
+  if (!f || f.absent) return null;
+  const nous = [...c.livres].map((id) => S.livres.get(id)).filter(Boolean), libre = (x) => x.a && !x.o && !ETRANGER.test(x.t) && !chezNous(x.t, nous);
+  for (const g of f.groupes) {
+    const i = g.livres.findIndex((x) => memeTitre(x.t, l.title)); if (i < 0) continue;
+    if (/^(serie|cycle|trilogie|tetralogie|saga|les aventures|les enquetes|les rougon)/.test(norm(g.nom))) {
+      const nom = g.nom.replace(/^série\s+/i, "").replace(/\s*\(.*?\)$/, ""), s = g.livres.slice(i + 1).find(libre), av = g.livres.slice(0, i).find(libre);
+      if (s) return { t: s.t, a: s.a, r: `La suite de la série « ${nom} ».` };
+      if (av) return { t: av.t, a: av.a, r: `Un titre plus ancien de la série « ${nom} ».` };
+    }
+    const an = g.livres[i].a || anneeDe(l) || 0, p = g.livres.filter(libre).sort((x, y) => Math.abs(x.a - an) - Math.abs(y.a - an))[0];
+    if (p) return { t: p.t, a: p.a, r: "Du même auteur, et vous ne l'avez pas encore." };
+  }
+  return null;
+}
+async function auteurEtSuggestions(l) {
+  const cs = auteursDuLivre(l), fam = estFamille(), ici = () => { const x = route(); return x.v === "livre" && x.id === l.id; };
+  let meme = null;
+  const montrerSugg = async () => {
+    if (!fam) return;
+    const j = await chargerSuggestions(); const z = document.getElementById("suggestions"); if (!z || !ici()) return;
+    const cles = j.livres[cleSuggestion(l.title)] || [...new Set(cs.flatMap((c) => j.auteurs[cleSuggestion(c.nom + " " + c.prenom)] || []))];
+    const choix = cles.map((i) => j.liste[i]).filter(Boolean).map(([t, au, an, ra]) => ({ t, au, a: an, r: ra })).filter((x) => !possede(x.t, x.au)).slice(0, 3);
+    if (meme && !choix.some((x) => cleTitre(x.t) === cleTitre(meme.t))) choix.unshift({ ...meme, au: affPersonne(cs[0]) });
+    z.hidden = !choix.length; if (!choix.length) return;
+    z.innerHTML = `<h2 style="font-size:26px;line-height:1.15;margin-bottom:10px">Puisque vous avez ce livre, vous pourriez aimer…</h2>${choix.map((x) => `<div class="sugg"><div class="t">${esc(x.t)}</div><div class="petit doux">${esc(x.au)}${x.a ? " · " + esc(x.a) : ""}</div><div>${esc(x.r)}</div>${boutonEnvie(x.t, x.au, "+ Ajouter à mes envies")}</div>`).join("")}`;
+    brancherEnvies(z);
+  };
+  montrerSugg();
+  if (!cs.length) return;
+  const fiches = await Promise.all(cs.slice(0, 2).map((c) => chargerFiche(c).catch(() => null)));
+  const z = document.getElementById("auteurLivre"); if (!z || !ici()) return;
+  const vus = fiches.map((f, i) => [cs[i], f]).filter(([, f]) => f && !f.absent);
+  if (vus.length) {
+    z.hidden = false;
+    z.innerHTML = `<h2>${vus.length > 1 ? "Les auteurs" : "L'auteur"}</h2>${vus.map(([c, f]) => { const p = /^.{40,260}?[a-zà-ÿ0-9»)]{3}\.(?=\s|$)/.exec(f.bio); return `<div style="display:flex;flex-direction:column;gap:2px"><p style="margin:0;line-height:1.4">${esc(p ? p[0] : f.bio.length > 260 ? coupeResume(f.bio, 260) : f.bio)}</p><a class="btn lien" style="align-self:flex-start;padding:0;justify-content:flex-start;text-align:left" href="${lienAuteur(c)}">${vus.length > 1 ? esc(affPersonne(c)) + " : biographie et livres" : "Sa biographie et tous ses livres"}</a></div>`; }).join("")}`;
+  }
+  meme = suiteDuMemeAuteur(l, cs[0], fiches[0]); if (meme) montrerSugg();
+}
 
 // ---------- sommaire (accueil) ----------
 const romain = ["I.", "II.", "III.", "IV.", "V.", "VI.", "VII."];
@@ -500,7 +627,7 @@ function vueAuteurs() {
     <div class="courant"><a href="#/sommaire">${svg(ico.retour, 14)}Sommaire</a><span>Chapitre II</span></div>
     <h1>Index des auteurs</h1>
     ${fam ? `<div class="mini doux" style="font-style:italic">Un nom mal écrit ? Touchez « corriger » à côté de l'auteur.</div>` : ""}
-    <div class="index">${[...groupes.entries()].map(([L, items]) => `<div id="L-${L}"><div class="index-lettre">${L}</div>${items.map((c) => `<div class="ligne" style="gap:6px;align-items:baseline"><a href="#/catalogue?auteur=${encodeURIComponent(c.id)}" style="flex:1;min-width:0"><span><span class="nom">${esc(c.nom)}</span>${c.prenom ? ", " + esc(c.prenom) : ""}</span><span style="flex:1;border-bottom:1.5px dotted #a8956e;transform:translateY(-6px);min-width:16px"></span><span class="doux" style="font-size:17px">${c.livres.size}</span></a>${fam ? `<button class="btn lien" style="min-height:40px;padding:0 0 0 4px;font-size:14px" data-corr="${esc(c.id)}" aria-label="Corriger ${esc(affPersonne(c))}">corriger</button>` : ""}</div><div id="corr-${esc(c.id.replace(/[^a-z0-9]/g, "_"))}"></div>`).join("")}</div>`).join("") || `<div class="doux">Aucun auteur pour l'instant.</div>`}</div>
+    <div class="index">${[...groupes.entries()].map(([L, items]) => `<div id="L-${L}"><div class="index-lettre">${L}</div>${items.map((c) => `<div class="ligne" style="gap:6px;align-items:baseline"><a href="${lienAuteur(c)}" style="flex:1;min-width:0"><span><span class="nom">${esc(c.nom)}</span>${c.prenom ? ", " + esc(c.prenom) : ""}</span><span style="flex:1;border-bottom:1.5px dotted #a8956e;transform:translateY(-6px);min-width:16px"></span><span class="doux" style="font-size:17px">${c.livres.size}</span></a>${fam ? `<button class="btn lien" style="min-height:40px;padding:0 0 0 4px;font-size:14px" data-corr="${esc(c.id)}" aria-label="Corriger ${esc(affPersonne(c))}">corriger</button>` : ""}</div><div id="corr-${esc(c.id.replace(/[^a-z0-9]/g, "_"))}"></div>`).join("")}</div>`).join("") || `<div class="doux">Aucun auteur pour l'instant.</div>`}</div>
   </div>
   <nav class="rail" aria-label="Aller à une lettre">${lettres.map((x) => `<button type="button" data-l="${x}" class="${groupes.has(x) ? "" : "vide"}" ${groupes.has(x) ? "" : 'disabled aria-hidden="true"'}>${x}</button>`).join("")}</nav>`;
   const doux = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -723,7 +850,7 @@ async function vueLivre(r) {
   const alerte = [l.confirmTitle && "titre à confirmer", l.confirmYear && "date à confirmer", l.toIdentify && "livre à identifier"].filter(Boolean);
   $app.innerHTML = `<div class="contenu" style="padding-top:8px">
     <div class="courant"><a href="#/catalogue">${svg(ico.retour, 14)}Livres</a><span>${l.place ? esc(placeTitre(l.place)) : "À ranger"}</span></div>
-    <div class="titrepage">${l.couverture ? `<div style="width:112px">${couverture(l)}</div>` : ""}<div class="auteur">${esc(nomAuteur(l.author))}</div><h1>${esc(l.title)}</h1>
+    <div class="titrepage">${l.couverture ? `<div style="width:112px">${couverture(l)}</div>` : ""}<div class="auteur">${auteursDuLivre(l).map((c) => `<a href="${lienAuteur(c)}">${esc(affPersonne(c))}</a>`).join(" et ") || esc(nomAuteur(l.author))}</div><h1>${esc(l.title)}</h1>
       <div class="doux">${[l.genre, l.year].filter(Boolean).map(esc).join(" · ")}${l.copies > 1 ? ` · ${esc(l.copies)} exemplaires` : ""}</div><div class="ornement" style="width:150px" aria-hidden="true"><span>···</span></div>
       ${alerte.length ? `<span class="badge confirmer">${esc(alerte.join(" · "))}</span>` : ""}</div>
     <section id="resume">${l.resume ? blocResume(l) : fam && (l.resumeRecherche || 0) < 2 && !l.toIdentify ? '<div class="mini doux">Recherche du résumé…</div>' : ""}</section>
@@ -740,6 +867,8 @@ async function vueLivre(r) {
       <form id="fmarge" style="display:flex;flex-direction:column;gap:8px"><textarea class="saisie" name="t" style="min-height:70px" placeholder="Une citation, une remarque…" aria-label="Ajouter une note en marge" maxlength="1000"></textarea><button class="btn" type="submit">Ajouter une note</button></form></section>` : ""}
     <section style="display:flex;flex-direction:column;gap:10px"><h2>Avis de la famille</h2><div id="avis" class="doux petit">Chargement…</div><div id="monAvis"></div></section>
     <section id="ecran" hidden></section>
+    <section id="auteurLivre" class="carte" hidden></section>
+    ${fam ? `<section id="suggestions" hidden></section>` : ""}
     ${fam ? `<details class="carte" ${S.couvOuvert === l.id ? "open" : ""} id="detCouv"><summary style="font-weight:700;cursor:pointer;min-height:30px">Couverture</summary>
       <div style="display:flex;flex-direction:column;gap:10px">
         <label class="btn plein" style="cursor:pointer">Importer une image (ordinateur ou téléphone)<input type="file" accept="image/*" id="ficCouv" class="cache"></label>
@@ -765,6 +894,7 @@ async function vueLivre(r) {
   </div>`;
   // actions de prêt
   adaptationsEcran(l);
+  auteurEtSuggestions(l);
   const act = document.getElementById("actions");
   if (fam) {
     if (l.pret) {
