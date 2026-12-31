@@ -101,5 +101,5 @@ td a:hover{text-decoration:underline}
 .histo .carte{display:flex;flex-direction:column;gap:8px}
 .histo ul{margin:0;padding-left:18px;font-size:14px;line-height:1.6}
 @media (prefers-reduced-motion: reduce){.toast{transition:none}}
-@media (max-width:700px){.nav{position:static;height:auto;max-width:none;flex-direction:row;flex-wrap:wrap}.nav .logo{padding:0 10px;width:100%}.nav .etat{display:none}.main{padding:20px}}
+@media (max-width:700px){.nav{position:static;height:auto;min-height:0;max-width:none;flex:1 1 100%;flex-direction:row;flex-wrap:wrap;padding:14px 12px;gap:4px}.nav a{padding:8px 10px}.grille{grid-template-columns:1fr}.colonnes{grid-template-columns:1fr}.nav .logo{padding:0 10px;width:100%}.nav .etat{display:none}.main{padding:20px}}
 @media print{.nav,.actions,.btn,.filtres,.toast{display:none!important}.main{padding:0}.carte{break-inside:avoid;border-color:#bbb}body{background:#fff}.app{display:block}}

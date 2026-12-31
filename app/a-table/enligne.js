@@ -29,7 +29,7 @@ function msgAuth(e) {
 }
 
 function ecranConnexion(message) {
-  document.querySelector(".nav").style.visibility = "hidden";
+  document.querySelector(".nav").style.display = "none";
   vue().innerHTML = `<div class="carte" style="max-width:460px;margin:40px auto;display:flex;flex-direction:column;gap:16px">
     <h1 class="titre" style="font-size:32px">À table !</h1><p class="sous" style="margin:0">Les menus de la famille. Connectez-vous avec votre adresse e-mail.</p>
     <button class="btn" id="google" type="button">Se connecter avec Google</button>
@@ -84,12 +84,12 @@ function pret() { return etat.recettes != null && etat.reglages != null; }
 function aJour() {
   if (!pret() || !appCharge) return;
   const S = assembler();
-  if (!demarre) { demarre = true; document.querySelector(".nav").style.visibility = ""; window.__atableDemarrer(S); }
+  if (!demarre) { demarre = true; document.querySelector(".nav").style.display = ""; window.__atableDemarrer(S); }
   else window.__atableMaj(S);
 }
 
 function chargerApp() {
-  return new Promise((ok, ko) => { if (appCharge) return ok(); const s = document.createElement("script"); s.src = "app.js?v=1"; s.onload = () => { appCharge = true; ok(); }; s.onerror = ko; document.body.appendChild(s); });
+  return new Promise((ok, ko) => { if (appCharge) return ok(); const s = document.createElement("script"); s.src = "app.js?v=2"; s.onload = () => { appCharge = true; ok(); }; s.onerror = ko; document.body.appendChild(s); });
 }
 
 async function initialiser() {
@@ -130,7 +130,7 @@ async function initialiser() {
 
 // Les recettes et les règles de la famille ne sont pas publiées avec l'appli : Xavier les importe une fois.
 function ecranImport(fini) {
-  document.querySelector(".nav").style.visibility = "hidden";
+  document.querySelector(".nav").style.display = "none";
   vue().innerHTML = `<div class="carte" style="max-width:600px;margin:40px auto;display:flex;flex-direction:column;gap:14px"><h1 class="titre" style="font-size:28px">Première mise en route</h1>
     <p style="margin:0;line-height:1.6">Choisissez le fichier des recettes : <b>recettes-famille.json</b>, ou une sauvegarde exportée de l'appli de l'ordinateur (Réglages › Exporter une copie), qui garde aussi les semaines déjà faites.</p>
     <label class="btn principal" style="align-self:flex-start;cursor:pointer">Choisir le fichier<input type="file" id="fi" accept=".json,application/json" hidden></label><p id="msgi" style="margin:0;color:var(--rouille2);font-size:14px"></p></div>`;
