@@ -122,5 +122,14 @@ service cloud.firestore {
     match /films_titres/{k} { allow read, write: if filmsMembre(); }
     match /films_communs/{k} { allow read, write: if filmsMembre(); }
     match /films_users/{uid}/{liste}/{k} { allow read, write: if filmsMembre() && liste in ['vus', 'envies']; }
+
+    // ---------- À table ! (menus de la famille), réservé aux adresses de la liste ----------
+    function atableMembre() {
+      return connecte() && (emailAdmin()
+        || request.auth.token.email.lower() in get(/databases/$(database)/documents/atable_config/membres).data.emails);
+    }
+    match /atable_config/membres { allow read: if atableMembre(); allow write: if emailAdmin(); }
+    match /atable/{d} { allow read, write: if atableMembre() && d in ['recettes', 'reglages', 'cleia']; }
+    match /atable_semaines/{k} { allow read, write: if atableMembre() && k.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}'); }
   }
 }

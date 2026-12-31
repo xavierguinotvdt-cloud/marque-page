@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>À table !</title>
+<meta name="theme-color" content="#24392e">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="app">
+  <nav class="nav" aria-label="Menu principal">
+    <div class="logo">À table !</div>
+    <a href="#semaine" data-vue="semaine">Semaine</a>
+    <a href="#recettes" data-vue="recettes">Recettes</a>
+    <a href="#courses" data-vue="courses">Liste de courses</a>
+    <a href="#historique" data-vue="historique">Historique</a>
+    <a href="#reglages" data-vue="reglages">Réglages</a>
+    <div class="etat" id="etat-sauvegarde"></div>
+  </nav>
+  <main id="vue" class="main"><p class="discret">Chargement…</p></main>
+</div>
+<div id="modale" class="modale" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="enligne.js"></script>
+</body>
+</html>
